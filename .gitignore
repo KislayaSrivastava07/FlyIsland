@@ -1,0 +1,7 @@
+.venv/
+build/
+dist/
+installer/
+*.spec
+__pycache__/
+clipboard.db
