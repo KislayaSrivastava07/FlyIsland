@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QFrame, QStackedWidget, QSizePolicy,
     QLineEdit, QListWidget, QListWidgetItem, QSlider,
-    QMenu, QSystemTrayIcon
+    QMenu, QSystemTrayIcon, QScrollArea
 )
 
 from ui import sounds
@@ -30,6 +30,7 @@ DEFAULT_SETTINGS = {
     "show_media": True,
     "notification_peek": True,
     "hover_expand": True,
+    "hide_from_capture": False,
     "sound": True,
     "opacity": 93,
     "accent": "Red",
@@ -422,6 +423,29 @@ STYLE = """
                 background-color: rgba(@RGB@, 255);
                 color: white;
             }
+            QScrollArea#settingsScroll, QWidget#settingsContent {
+                background: transparent;
+                border: none;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 6px;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(@RGB@, 150);
+                border-radius: 3px;
+                min-height: 24px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: @HEX@;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
             QLabel#settingLabel {
                 color: rgba(255, 255, 255, 225);
                 font-size: 12px;
@@ -582,6 +606,8 @@ class FlyIsland(QWidget):
         self.apply_hover_setting()
 
         self.show()
+        if self.settings["hide_from_capture"]:
+            self.apply_capture_setting()
 
     # ---------- UI ----------
 
@@ -836,6 +862,20 @@ class FlyIsland(QWidget):
         settings_top.addStretch(1)
         settings_layout.addLayout(settings_top)
 
+        # Everything below the header scrolls, so the page can stay compact
+        settings_scroll = QScrollArea()
+        settings_scroll.setObjectName("settingsScroll")
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        settings_content = QWidget()
+        settings_content.setObjectName("settingsContent")
+        settings_scroll.setWidget(settings_content)
+        settings_layout.addWidget(settings_scroll, 1)
+        settings_layout = QVBoxLayout(settings_content)  # rows below go in here
+        settings_layout.setContentsMargins(0, 0, 10, 0)  # gap for the scrollbar
+        settings_layout.setSpacing(8)
+
         open_calendar = QPushButton("Open  ›")
         open_calendar.setObjectName("openButton")
         open_calendar.setFixedHeight(24)
@@ -866,6 +906,16 @@ class FlyIsland(QWidget):
             lambda on: self.change_setting("sound", on)
         )
         settings_layout.addLayout(self.make_setting_row("Sounds", self.sound_switch))
+
+        self.capture_switch = ToggleSwitch(self.settings["hide_from_capture"])
+        self.capture_switch.toggled.connect(self.on_capture_toggled)
+        settings_layout.addLayout(
+            self.make_setting_row("Hide from screen sharing", self.capture_switch)
+        )
+        self.capture_status = QLabel("")
+        self.capture_status.setObjectName("mutedText")
+        self.capture_status.hide()
+        settings_layout.addWidget(self.capture_status)
 
         self.peek_switch = ToggleSwitch(self.settings["notification_peek"])
         self.peek_switch.toggled.connect(
@@ -1003,7 +1053,7 @@ class FlyIsland(QWidget):
             self.home_page: 175,
             self.music_page: 175,
             self.todo_page: 290,
-            self.settings_page: 300,
+            self.settings_page: 205,
             self.calendar_page: 290,
             self.appearance_page: 205,
         }
@@ -1330,6 +1380,8 @@ class FlyIsland(QWidget):
         self.reset_collapsed()
         self.show()
         self.raise_()
+        if self.settings["hide_from_capture"]:
+            self.apply_capture_setting()
         self.play_sound("open")
 
     def close_island(self):
@@ -1343,6 +1395,49 @@ class FlyIsland(QWidget):
     def quit_app(self):
         self.tray.hide()  # otherwise a ghost icon lingers until you hover it
         QApplication.quit()
+
+    # ---------- Hide from screen sharing ----------
+
+    def set_capture_hidden(self, hidden):
+        """Ask Windows to leave this window out of screen capture / sharing.
+        Needs Windows 10 version 2004 or newer. Returns True on success."""
+        import sys
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            WDA_NONE = 0x0
+            WDA_EXCLUDEFROMCAPTURE = 0x11
+            func = ctypes.windll.user32.SetWindowDisplayAffinity
+            func.argtypes = [wintypes.HWND, wintypes.DWORD]
+            func.restype = wintypes.BOOL
+            return bool(
+                func(int(self.winId()), WDA_EXCLUDEFROMCAPTURE if hidden else WDA_NONE)
+            )
+        except Exception:
+            return False
+
+    def apply_capture_setting(self):
+        hidden = self.settings["hide_from_capture"]
+        ok = self.set_capture_hidden(hidden)
+        if hidden and not ok:
+            # Not supported here: switch it back off and say so
+            self.settings["hide_from_capture"] = False
+            self.capture_switch.blockSignals(True)
+            self.capture_switch.setChecked(False)
+            self.capture_switch.blockSignals(False)
+            self.capture_status.setText("Needs Windows 10 (2004) or newer")
+            self.capture_status.show()
+            self.save_settings()
+        else:
+            self.capture_status.hide()
+
+    def on_capture_toggled(self, on):
+        self.settings["hide_from_capture"] = on
+        self.save_settings()
+        self.apply_capture_setting()
 
     # ---------- Hover to expand + sound ----------
 
