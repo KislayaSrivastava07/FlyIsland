@@ -4,7 +4,7 @@ A Dynamic Island-style widget for Windows. It sits at the top of your screen as 
 <img width="308" height="143" alt="image" src="https://github.com/user-attachments/assets/68197783-4018-4e94-9320-d1dbd1a109bc" />
 
 ## Download
-**[Download the latest installer](https://github.com/KislayaSrivastava07/FlyIsland/releases/latest/download/FlyIsland​Setup.exe)** and run `FlyIslandSetup.exe`.
+**[Download the latest installer](https://github.com/KislayaSrivastava07/FlyIsland/releases/download/v1.0/FlyIslandSetup.exe)** and run `FlyIslandSetup.exe`.
 
 > **Windows may show "Windows protected your PC".** The app isn't code-signed yet, which triggers this for any new installer. Click **More info → Run anyway**. The full source code is in this repository if you'd like to check it or build it yourself.
 
