@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QFrame, QStackedWidget, QSizePolicy,
     QLineEdit, QListWidget, QListWidgetItem, QSlider,
-    QMenu, QSystemTrayIcon, QScrollArea
+    QMenu, QSystemTrayIcon, QScrollArea, QButtonGroup
 )
 
 from ui import sounds
@@ -31,6 +31,7 @@ DEFAULT_SETTINGS = {
     "notification_peek": True,
     "hover_expand": True,
     "hide_from_capture": False,
+    "shape": "pill",
     "sound": True,
     "opacity": 93,
     "accent": "Red",
@@ -446,6 +447,17 @@ STYLE = """
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
                 background: transparent;
             }
+            QPushButton#segButton {
+                font-size: 11px;
+                font-weight: 600;
+                padding: 2px 14px;
+                border-radius: 12px;
+            }
+            QPushButton#segButton:checked {
+                background-color: @HEX@;
+                border: 1px solid @HEX@;
+                color: white;
+            }
             QLabel#settingLabel {
                 color: rgba(255, 255, 255, 225);
                 font-size: 12px;
@@ -574,9 +586,6 @@ class FlyIsland(QWidget):
         self._animation = None
         self.clipboard_window = None
 
-        self.collapsed_width = 250
-        self.collapsed_height = 48
-        self.collapsed_extra_width = 50  # extra room when media is playing
         self.expanded_width = 370
 
         self.setWindowFlags(
@@ -626,6 +635,7 @@ class FlyIsland(QWidget):
 
         # Compact pill row
         compact_row = QHBoxLayout()
+        self.compact_row = compact_row
         compact_row.setContentsMargins(0, 0, 0, 0)
         compact_row.setSpacing(9)
 
@@ -994,6 +1004,24 @@ class FlyIsland(QWidget):
         swatch_row.addStretch(1)
         appearance_layout.addLayout(swatch_row)
 
+        shape_controls = QWidget()
+        shape_layout = QHBoxLayout(shape_controls)
+        shape_layout.setContentsMargins(0, 0, 0, 0)
+        shape_layout.setSpacing(6)
+        self.shape_group = QButtonGroup(self)
+        self.shape_group.setExclusive(True)
+        for key, label in (("pill", "Pill"), ("notch", "Notch")):
+            button = QPushButton(label)
+            button.setObjectName("segButton")
+            button.setCheckable(True)
+            button.setFixedHeight(24)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setChecked(self.settings["shape"] == key)
+            button.clicked.connect(lambda _=False, k=key: self.set_shape(k))
+            self.shape_group.addButton(button)
+            shape_layout.addWidget(button)
+        appearance_layout.addLayout(self.make_setting_row("Shape", shape_controls))
+
         appearance_layout.addLayout(self.make_setting_row("Opacity", opacity_controls))
         appearance_layout.addStretch(1)
 
@@ -1055,7 +1083,7 @@ class FlyIsland(QWidget):
             self.todo_page: 290,
             self.settings_page: 205,
             self.calendar_page: 290,
-            self.appearance_page: 205,
+            self.appearance_page: 240,
         }
 
         self.load_todos()
@@ -1091,6 +1119,31 @@ class FlyIsland(QWidget):
 
     # ---------- Position and clock ----------
 
+    # Collapsed size: the notch is smaller and more compact than the pill
+    @property
+    def collapsed_width(self):
+        return 120 if self.settings["shape"] == "notch" else 250
+
+    @property
+    def collapsed_height(self):
+        return 34 if self.settings["shape"] == "notch" else 48
+
+    @property
+    def collapsed_extra_width(self):
+        # extra room for the title when media is playing
+        return 130 if self.settings["shape"] == "notch" else 50
+
+    def is_compact_notch(self):
+        return self.settings["shape"] == "notch" and not self.expanded and not self.peeking
+
+    def update_layout_for_shape(self):
+        """Tighter margins and corners for the collapsed notch."""
+        compact = self.is_compact_notch()
+        margins = (12, 3, 12, 3) if compact else (16, 8, 16, 10)
+        self.container_layout.setContentsMargins(*margins)
+        self.compact_row.setSpacing(6 if compact else 9)
+        self.apply_container_style()
+
     def collapsed_target_width(self):
         showing_media = self.playing and self.settings["show_media"]
         extra = self.collapsed_extra_width if showing_media else 0
@@ -1100,19 +1153,32 @@ class FlyIsland(QWidget):
         """Collapsed + playing: show the media title and live bars instead of
         'Fly Island' and the clock."""
         show_media = self.playing and not self.expanded and self.settings["show_media"]
+        compact = self.is_compact_notch()
+        idle_title = "" if compact else "Fly Island"
         self.compact_title.setText(
-            self.current_title if show_media and self.current_title else "Fly Island"
+            self.current_title if show_media and self.current_title else idle_title
         )
+        # Collapsed notch: only the time (or the media title) and the expand button
+        self.activity_icon.setVisible(not compact)
+        self.close_button.setVisible(not compact)
+        self.compact_title.setVisible(not compact or show_media)
         self.clock.setVisible(not show_media)
         self.compact_equalizer.setVisible(show_media)
         self.compact_equalizer.set_active(show_media)
+        self.update_layout_for_shape()
 
     def island_rect(self, width, height):
         screen = QApplication.primaryScreen()
         if screen is None:
             return None
         geometry = screen.availableGeometry()
-        return QRect(geometry.center().x() - width // 2, geometry.top() + 8, width, height)
+        return QRect(
+            geometry.center().x() - width // 2, geometry.top() + self.top_gap(), width, height
+        )
+
+    def top_gap(self):
+        # Pill floats a little below the top edge; notch is attached to it
+        return 0 if self.settings["shape"] == "notch" else 8
 
     def position_island(self):
         rect = self.island_rect(self.collapsed_width, self.collapsed_height)
@@ -1494,6 +1560,7 @@ class FlyIsland(QWidget):
         self.peek_title.setText(title or app or "Notification")
         self.peek_body.setText(body or app)
         self.peeking = True
+        self.update_layout_for_shape()
         self.play_sound("peek")
         self.compact_widget.hide()
         self.peek_widget.show()
@@ -1505,6 +1572,7 @@ class FlyIsland(QWidget):
         self.peeking = False
         self.peek_widget.hide()
         self.compact_widget.show()
+        self.update_layout_for_shape()
 
     def end_peek(self):
         if not self.peeking:
@@ -1590,6 +1658,8 @@ class FlyIsland(QWidget):
         except (OSError, ValueError):
             pass
         settings["opacity"] = max(40, min(100, settings["opacity"]))
+        if settings["shape"] not in ("pill", "notch"):
+            settings["shape"] = DEFAULT_SETTINGS["shape"]
         if settings["accent"] not in THEMES:
             settings["accent"] = DEFAULT_SETTINGS["accent"]
         return settings
@@ -1616,10 +1686,38 @@ class FlyIsland(QWidget):
     def apply_opacity(self):
         value = self.settings["opacity"]
         self.opacity_value.setText(f"{value}%")
-        alpha = round(value * 255 / 100)
+        self.apply_container_style()
+
+    def apply_container_style(self):
+        alpha = round(self.settings["opacity"] * 255 / 100)
+        if self.settings["shape"] == "notch":
+            # Flat top that meets the screen edge, rounded bottom corners.
+            # (Qt ignores a radius larger than half the height.)
+            radius = 14 if self.is_compact_notch() else 22
+            shape_css = (
+                "border-top: none; border-top-left-radius: 0px; "
+                f"border-top-right-radius: 0px; border-bottom-left-radius: {radius}px; "
+                f"border-bottom-right-radius: {radius}px;"
+            )
+        else:
+            shape_css = "border-radius: 24px;"
         self.container.setStyleSheet(
-            f"QFrame#glassIsland {{ background-color: rgba(8, 8, 8, {alpha}); }}"
+            f"QFrame#glassIsland {{ background-color: rgba(8, 8, 8, {alpha}); {shape_css} }}"
         )
+
+    def set_shape(self, shape):
+        self.settings["shape"] = shape
+        self.refresh_compact()  # also updates margins, corners and the idle title
+        self.save_settings()
+        # Move to the new top gap, keeping the current size
+        if self.expanded:
+            width = self.expanded_width
+            height = self.page_heights[self.pages.currentWidget()]
+        elif self.peeking:
+            width, height = self.peek_width, self.peek_height
+        else:
+            width, height = self.collapsed_target_width(), self.collapsed_height
+        self.animate_to(width, height)
 
     def music_action(self, action):
         if self.music_controller is not None:
