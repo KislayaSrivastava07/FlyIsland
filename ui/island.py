@@ -19,6 +19,18 @@ from PySide6.QtWidgets import (
 )
 
 from ui import sounds
+from ui.peeks import (
+    CAT_COATS,
+    CAT_STYLE,
+    CapsLockMonitor,
+    MoodCat,
+    MusicCat,
+    PetCat,
+    VolumeMonitor,
+    current_coat,
+    draw_cat_head,
+    draw_cat_nose_and_smile,
+)
 from ui.updater import APP_VERSION
 
 TODO_FILE = Path.home() / ".fly_island_todos.json"
@@ -29,12 +41,15 @@ DEFAULT_SETTINGS = {
     "show_media": True,
     "notification_peek": True,
     "battery_peek": True,
+    "funny_peeks": True,
+    "wellness_peeks": True,
     "hover_expand": True,
     "hide_from_capture": False,
     "shape": "pill",
     "sound": True,
     "opacity": 93,
     "accent": "Red",
+    "cat_coat": "Snow",
 }
 
 # Accent colours (the base stays black)
@@ -201,6 +216,51 @@ class AccentSwatch(QPushButton):
             painter.drawEllipse(center, 13.5, 13.5)
 
 
+class CatCoatSwatch(QPushButton):
+    """Mini cat-head swatch for picking the mascot's coat."""
+
+    def __init__(self, name, parent=None):
+        super().__init__(parent)
+        self.name = name
+        self.coat = CAT_COATS[name]
+        self.selected = False
+        self.setFixedSize(32, 32)
+        self.setToolTip(name)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center = QPointF(self.width() / 2.0, self.height() / 2.0)
+
+        # Subtle dark backdrop so Snow and Void both pop cleanly
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 28 if self.underMouse() else 16))
+        painter.drawEllipse(center, 12.5, 12.5)
+
+        painter.save()
+        painter.translate(center.x(), center.y() + 1.5)
+        painter.scale(0.62, 0.62)
+        draw_cat_head(painter, coat=self.coat)
+        # Tiny eyes so Void's yellow eyes stand out immediately
+        eye_col = (
+            QColor(self.coat["eye_bg"])
+            if self.coat["detail"] == "void_outline"
+            else QColor(self.coat["eye_dark"])
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(eye_col)
+        painter.drawEllipse(QPointF(-4.4, -0.8), 2.1, 2.1)
+        painter.drawEllipse(QPointF(4.4, -0.8), 2.1, 2.1)
+        painter.restore()
+
+        if self.selected:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(THEME["accent"], 1.8))
+            painter.drawEllipse(center, 14.2, 14.2)
+
+
 class ElidedLabel(QLabel):
     """Single-line label that shows "…" instead of growing when text is too long."""
 
@@ -309,6 +369,55 @@ class EqualizerBars(QWidget):
             painter.drawRoundedRect(
                 QRectF(x, (self.height() - bar_height) / 2, self.BAR_WIDTH, bar_height), 2, 2
             )
+
+
+class SeekSlider(QSlider):
+    """Phone-style music scrub bar: click anywhere or drag to seek."""
+
+    seekCommitted = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._dragging = False
+
+    def _value_for_x(self, x):
+        span = self.maximum() - self.minimum()
+        if span <= 0 or self.width() <= 1:
+            return self.minimum()
+        ratio = max(0.0, min(1.0, x / float(self.width())))
+        return self.minimum() + round(ratio * span)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._dragging = True
+            self.sliderPressed.emit()
+            val = self._value_for_x(event.position().x())
+            self.setValue(val)
+            self.sliderMoved.emit(val)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging and self.isEnabled():
+            val = self._value_for_x(event.position().x())
+            self.setValue(val)
+            self.sliderMoved.emit(val)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            val = self._value_for_x(event.position().x())
+            self.setValue(val)
+            self.sliderReleased.emit()
+            self.seekCommitted.emit(val)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class BatteryGauge(QWidget):
@@ -593,6 +702,7 @@ class ChargingCat(QWidget):
 
         cx = 20.0 + dx
         cy = 21.5 + dy
+        coat = current_coat()
 
         # Wagging tail that ends in a tiny green power plug
         wag = math.sin(t * (26.0 if zapping else 10.0)) * 5.0
@@ -603,7 +713,8 @@ class ChargingCat(QWidget):
             cx + 16.0, cy - 3.0 + wag * 0.5,
             cx + 22.0, cy - 4.0 + wag,
         )
-        painter.setPen(QPen(QColor("#E5E5EA"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        tail_color = QColor("#6E6E78") if coat["detail"] == "void_outline" else QColor(coat["fur"])
+        painter.setPen(QPen(tail_color, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(tail)
 
@@ -616,106 +727,48 @@ class ChargingCat(QWidget):
         painter.drawLine(QPointF(px + 2.5, py - 1.3), QPointF(px + 5.0, py - 1.3))
         painter.drawLine(QPointF(px + 2.5, py + 1.3), QPointF(px + 5.0, py + 1.3))
 
-        # Ears (slightly perked up during zap)
-        ear_lift = 2.0 if zapping else 0.0
-        left_ear = QPolygonF([
-            QPointF(cx - 10.5, cy - 3.5),
-            QPointF(cx - 11.5, cy - 14.5 - ear_lift),
-            QPointF(cx - 3.0, cy - 8.5),
-        ])
-        right_ear = QPolygonF([
-            QPointF(cx + 10.5, cy - 3.5),
-            QPointF(cx + 11.5, cy - 14.5 - ear_lift),
-            QPointF(cx + 3.0, cy - 8.5),
-        ])
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#F5F5F7"))
-        painter.drawPolygon(left_ear)
-        painter.drawPolygon(right_ear)
+        # Cat head in current coat
+        painter.save()
+        painter.translate(cx, cy)
+        draw_cat_head(painter, ear_lift=2.0 if zapping else 0.0, coat=coat)
 
-        # Cute pink inner ears
-        painter.setBrush(QColor("#FF8FAB"))
-        painter.drawPolygon(QPolygonF([
-            QPointF(cx - 9.0, cy - 5.2),
-            QPointF(cx - 9.8, cy - 11.8 - ear_lift * 0.7),
-            QPointF(cx - 4.8, cy - 8.2),
-        ]))
-        painter.drawPolygon(QPolygonF([
-            QPointF(cx + 9.0, cy - 5.2),
-            QPointF(cx + 9.8, cy - 11.8 - ear_lift * 0.7),
-            QPointF(cx + 4.8, cy - 8.2),
-        ]))
-
-        # Chubby round cat head
-        painter.setBrush(QColor("#F5F5F7"))
-        painter.drawEllipse(QRectF(cx - 12.0, cy - 9.0, 24.0, 19.5))
-
-        # Whiskers
-        painter.setPen(QPen(QColor(180, 180, 190, 180), 1.0))
-        for side in (-1, 1):
-            painter.drawLine(
-                QPointF(cx + side * 9.5, cy + 1.0),
-                QPointF(cx + side * 14.5, cy + 0.0),
-            )
-            painter.drawLine(
-                QPointF(cx + side * 9.5, cy + 3.0),
-                QPointF(cx + side * 14.2, cy + 4.2),
-            )
-
-        # Eyes + expression
+        eye_stroke = QColor("#FFD60A") if coat["detail"] == "void_outline" else QColor(coat["eye_dark"])
         if zapping:
             # Huge comic shocked O_O eyes
             for side in (-1, 1):
-                ex, ey = cx + side * 4.7, cy - 1.2
+                ex = side * 4.7
                 painter.setPen(QPen(QColor("#1C1C1E"), 1.2))
-                painter.setBrush(QColor("white"))
-                painter.drawEllipse(QPointF(ex, ey), 3.7, 3.7)
+                painter.setBrush(QColor(coat["eye_bg"]))
+                painter.drawEllipse(QPointF(ex, -1.2), 3.7, 3.7)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#1C1C1E"))
-                painter.drawEllipse(QPointF(ex, ey), 1.3, 1.3)
-            # Surprised little "o" mouth
-            painter.setBrush(QColor("#FF6B8B"))
-            painter.drawEllipse(QPointF(cx, cy + 4.6), 2.0, 2.3)
+                painter.setBrush(QColor(coat["eye_dark"]))
+                painter.drawEllipse(QPointF(ex, -1.2), 1.3, 1.3)
+            painter.setBrush(QColor(coat["nose"]))
+            painter.drawEllipse(QPointF(0.0, 4.6), 2.0, 2.3)
         else:
-            # Rosy cheeks
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(255, 110, 150, 115))
-            painter.drawEllipse(QPointF(cx - 7.3, cy + 2.5), 2.6, 1.6)
-            painter.drawEllipse(QPointF(cx + 7.3, cy + 2.5), 2.6, 1.6)
+            painter.drawEllipse(QPointF(-7.3, 2.5), 2.6, 1.6)
+            painter.drawEllipse(QPointF(7.3, 2.5), 2.6, 1.6)
 
             if zoomies:
-                # Sparkly star-struck excited eyes at 100%
                 painter.setPen(QPen(self.CHARGE_GREEN, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 for side in (-1, 1):
-                    ex, ey = cx + side * 4.7, cy - 1.0
-                    painter.drawLine(QPointF(ex - 2.4, ey), QPointF(ex + 2.4, ey))
-                    painter.drawLine(QPointF(ex, ey - 2.4), QPointF(ex, ey + 2.4))
+                    ex = side * 4.7
+                    painter.drawLine(QPointF(ex - 2.4, -1.0), QPointF(ex + 2.4, -1.0))
+                    painter.drawLine(QPointF(ex, -3.4), QPointF(ex, 1.4))
             else:
-                # Happy arched ^ ^ purring eyes
-                painter.setPen(QPen(QColor("#1C1C1E"), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.setPen(QPen(eye_stroke, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 for side in (-1, 1):
-                    ex, ey = cx + side * 4.7, cy - 0.5
+                    ex = side * 4.7
                     arc = QPainterPath()
-                    arc.moveTo(ex - 2.8, ey + 1.0)
-                    arc.quadTo(ex, ey - 2.6, ex + 2.8, ey + 1.0)
+                    arc.moveTo(ex - 2.8, 0.5)
+                    arc.quadTo(ex, -3.1, ex + 2.8, 0.5)
                     painter.drawPath(arc)
 
-            # Cute pink nose + :3 smile
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#FF6B8B"))
-            painter.drawPolygon(QPolygonF([
-                QPointF(cx - 1.5, cy + 1.6),
-                QPointF(cx + 1.5, cy + 1.6),
-                QPointF(cx, cy + 3.2),
-            ]))
-            painter.setPen(QPen(QColor("#1C1C1E"), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            mouth = QPainterPath()
-            mouth.moveTo(cx - 3.3, cy + 4.3)
-            mouth.quadTo(cx - 1.6, cy + 6.3, cx, cy + 4.0)
-            mouth.quadTo(cx + 1.6, cy + 6.3, cx + 3.3, cy + 4.3)
-            painter.drawPath(mouth)
+            draw_cat_nose_and_smile(painter, coat)
+        painter.restore()
 
         # Comic electric sparks around the head while zapping (or at 100% zoomies)
         if zapping or zoomies:
@@ -785,6 +838,14 @@ STYLE = """
                 font-size: 13px;
                 font-weight: 700;
             }
+            QLabel#moodBadge {
+                color: white;
+                background-color: rgba(255, 255, 255, 26);
+                border-radius: 10px;
+                padding: 3px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
             QLabel#albumArt {
                 background-color: qlineargradient(
                     x1: 0, y1: 0, x2: 1, y2: 1,
@@ -814,12 +875,23 @@ STYLE = """
                 background-color: rgba(@RGB@, 130);
             }
             QPushButton#shortcutButton {
-                min-width: 65px;
+                min-width: 54px;
                 min-height: 58px;
                 font-size: 10px;
                 font-weight: 600;
                 border-radius: 15px;
                 background-color: rgba(@RGB@, 30);
+            }
+            QLabel#pomoTimer {
+                color: white;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            QPushButton#pomoPreset {
+                font-size: 10px;
+                font-weight: 600;
+                padding: 3px 8px;
+                border-radius: 10px;
             }
             QPushButton#toggleButton {
                 background: transparent;
@@ -902,6 +974,36 @@ STYLE = """
                 margin: -5px 0;
                 border-radius: 7px;
                 background: white;
+            }
+            QLabel#timeLabel {
+                color: rgba(235, 235, 245, 165);
+                font-size: 10px;
+                font-weight: 600;
+            }
+            QSlider#seekSlider::groove:horizontal {
+                height: 5px;
+                border-radius: 2px;
+                background: rgba(255, 255, 255, 42);
+            }
+            QSlider#seekSlider::sub-page:horizontal {
+                height: 5px;
+                border-radius: 2px;
+                background: @HEX@;
+            }
+            QSlider#seekSlider::sub-page:horizontal:disabled {
+                background: rgba(255, 255, 255, 60);
+            }
+            QSlider#seekSlider::handle:horizontal {
+                width: 12px;
+                height: 12px;
+                margin: -4px 0;
+                border-radius: 6px;
+                background: white;
+            }
+            QSlider#seekSlider::handle:horizontal:disabled {
+                width: 0px;
+                height: 0px;
+                background: transparent;
             }
             QLabel#calendarTitle {
                 color: white;
@@ -1006,6 +1108,8 @@ class FlyIsland(QWidget):
         self._pending_update = None
         self.expanded = False
         self.playing = False
+        self._seeking = False
+        self._track_duration = 0.0
         self.tray = None  # set up after the UI exists
         self._tray_hint_shown = False
         self.peeking = False
@@ -1023,12 +1127,37 @@ class FlyIsland(QWidget):
         self.battery_peek_width = 310
         self.battery_peek_height = 56
         self.battery_peek_seconds = 3.8
+        self.mood_peek_width = 310
+        self.mood_peek_height = 56
+        self.mood_peek_seconds = 3.2
+        self._last_usb_peek = 0.0
+        self._funny_test_index = 0
+        self._started_at = time.monotonic()
+        self._last_night_hour = None
+        self._next_wellness = "hydrate"
+        self._pomo_total = 25 * 60
+        self._pomo_remaining = 25 * 60
+        self._pomo_running = False
+        self._pomo_is_break = False
+        self._pomo_timer = QTimer(self)
+        self._pomo_timer.setInterval(1000)
+        self._pomo_timer.timeout.connect(self._pomo_tick)
+        self.caps_monitor = CapsLockMonitor(self)
+        self.caps_monitor.toggled.connect(self.on_caps_lock_toggled)
+        self.volume_monitor = VolumeMonitor(self)
+        self.volume_monitor.muted.connect(self.on_volume_muted)
+        self.volume_monitor.maxed.connect(self.on_volume_maxed)
+        self.wellness_timer = QTimer(self)
+        self.wellness_timer.setInterval(45 * 60 * 1000)
+        self.wellness_timer.timeout.connect(self.on_wellness_tick)
+        self.wellness_timer.start()
         self._peek_timer = QTimer(self)
         self._peek_timer.setSingleShot(True)
         self._peek_timer.timeout.connect(self.end_peek)
         self.current_title = ""
         self.settings = self.load_settings()
         THEME["accent"] = QColor(THEMES[self.settings["accent"]])
+        CAT_STYLE["coat"] = self.settings["cat_coat"]
         self._settings_save_timer = QTimer(self)
         self._settings_save_timer.setSingleShot(True)
         self._settings_save_timer.setInterval(400)
@@ -1192,6 +1321,36 @@ class FlyIsland(QWidget):
         self.battery_peek_widget.hide()
         self.container_layout.addWidget(self.battery_peek_widget)
 
+        # Funny reaction peek row (Caps Lock, unplug, low battery, USB)
+        self.mood_peek_widget = QWidget()
+        mood_peek_layout = QHBoxLayout(self.mood_peek_widget)
+        mood_peek_layout.setContentsMargins(2, 0, 4, 0)
+        mood_peek_layout.setSpacing(10)
+
+        self.mood_cat = MoodCat()
+
+        mood_text = QVBoxLayout()
+        mood_text.setContentsMargins(0, 0, 0, 0)
+        mood_text.setSpacing(1)
+        self.mood_title = ElidedLabel("")
+        self.mood_title.setObjectName("peekTitle")
+        self.mood_sub = ElidedLabel("")
+        self.mood_sub.setObjectName("mutedText")
+        mood_text.addStretch(1)
+        mood_text.addWidget(self.mood_title)
+        mood_text.addWidget(self.mood_sub)
+        mood_text.addStretch(1)
+
+        self.mood_badge = QLabel("")
+        self.mood_badge.setObjectName("moodBadge")
+        self.mood_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        mood_peek_layout.addWidget(self.mood_cat)
+        mood_peek_layout.addLayout(mood_text, 1)
+        mood_peek_layout.addWidget(self.mood_badge)
+        self.mood_peek_widget.hide()
+        self.container_layout.addWidget(self.mood_peek_widget)
+
         # Expanded content
         self.expanded_panel = QWidget()
         expanded_layout = QVBoxLayout(self.expanded_panel)
@@ -1216,19 +1375,21 @@ class FlyIsland(QWidget):
         home_layout.addWidget(home_heading)
 
         shortcut_row = QHBoxLayout()
-        shortcut_row.setSpacing(8)
+        shortcut_row.setSpacing(6)
 
         clipboard_button = self.make_shortcut("▤", "Clipboard")
         music_button = self.make_shortcut("♫", "Music")
         todo_button = self.make_shortcut("✓", "To-do")
+        buddy_button = self.make_shortcut("🐱", "Buddy")
         settings_button = self.make_shortcut("⚙", "Settings")
 
         clipboard_button.clicked.connect(self.open_clipboard)
         music_button.clicked.connect(self.show_music)
         todo_button.clicked.connect(self.show_todo)
+        buddy_button.clicked.connect(self.show_buddy)
         settings_button.clicked.connect(self.show_settings)
 
-        for button in (clipboard_button, music_button, todo_button, settings_button):
+        for button in (clipboard_button, music_button, todo_button, buddy_button, settings_button):
             shortcut_row.addWidget(button)
         home_layout.addLayout(shortcut_row)
 
@@ -1241,10 +1402,7 @@ class FlyIsland(QWidget):
         now_playing_row = QHBoxLayout()
         now_playing_row.setSpacing(12)
 
-        album_art = QLabel("♪")
-        album_art.setObjectName("albumArt")
-        album_art.setFixedSize(56, 56)
-        album_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.music_cat = MusicCat(lambda: THEME["accent"])
 
         text_column = QVBoxLayout()
         text_column.setSpacing(2)
@@ -1259,10 +1417,38 @@ class FlyIsland(QWidget):
 
         self.equalizer = EqualizerBars()
 
-        now_playing_row.addWidget(album_art)
+        now_playing_row.addWidget(self.music_cat)
         now_playing_row.addLayout(text_column, 1)
         now_playing_row.addWidget(self.equalizer, 0, Qt.AlignmentFlag.AlignVCenter)
         music_layout.addLayout(now_playing_row)
+
+        progress_row = QHBoxLayout()
+        progress_row.setContentsMargins(0, 0, 0, 0)
+        progress_row.setSpacing(8)
+
+        self.elapsed_label = QLabel("0:00")
+        self.elapsed_label.setObjectName("timeLabel")
+        self.elapsed_label.setFixedWidth(40)
+
+        self.seek_slider = SeekSlider()
+        self.seek_slider.setObjectName("seekSlider")
+        self.seek_slider.setRange(0, 0)
+        self.seek_slider.setEnabled(False)
+        self.seek_slider.sliderPressed.connect(self.on_seek_started)
+        self.seek_slider.sliderMoved.connect(self.on_seek_moved)
+        self.seek_slider.seekCommitted.connect(self.on_seek_committed)
+
+        self.duration_label = QLabel("0:00")
+        self.duration_label.setObjectName("timeLabel")
+        self.duration_label.setFixedWidth(40)
+        self.duration_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+
+        progress_row.addWidget(self.elapsed_label)
+        progress_row.addWidget(self.seek_slider, 1)
+        progress_row.addWidget(self.duration_label)
+        music_layout.addLayout(progress_row)
 
         controls = QHBoxLayout()
         controls.setSpacing(6)
@@ -1448,6 +1634,31 @@ class FlyIsland(QWidget):
         battery_controls_layout.addWidget(self.battery_peek_switch)
         settings_layout.addLayout(self.make_setting_row("Charging peek", battery_controls))
 
+        self.funny_peeks_switch = ToggleSwitch(self.settings["funny_peeks"])
+        self.funny_peeks_switch.toggled.connect(
+            lambda on: self.change_setting("funny_peeks", on)
+        )
+        test_funny_button = QPushButton("Test")
+        test_funny_button.setObjectName("openButton")
+        test_funny_button.setFixedHeight(24)
+        test_funny_button.setToolTip("Cycle through the funny cat peeks")
+        test_funny_button.clicked.connect(self.test_funny_peek)
+        funny_controls = QWidget()
+        funny_controls_layout = QHBoxLayout(funny_controls)
+        funny_controls_layout.setContentsMargins(0, 0, 0, 0)
+        funny_controls_layout.setSpacing(8)
+        funny_controls_layout.addWidget(test_funny_button)
+        funny_controls_layout.addWidget(self.funny_peeks_switch)
+        settings_layout.addLayout(self.make_setting_row("Funny peeks", funny_controls))
+
+        self.wellness_switch = ToggleSwitch(self.settings["wellness_peeks"])
+        self.wellness_switch.toggled.connect(
+            lambda on: self.change_setting("wellness_peeks", on)
+        )
+        settings_layout.addLayout(
+            self.make_setting_row("Bedtime & water peeks", self.wellness_switch)
+        )
+
         open_appearance = QPushButton("Open  ›")
         open_appearance.setObjectName("openButton")
         open_appearance.setFixedHeight(24)
@@ -1502,6 +1713,21 @@ class FlyIsland(QWidget):
             swatch_row.addWidget(swatch)
         swatch_row.addStretch(1)
         appearance_layout.addLayout(swatch_row)
+
+        coat_label = QLabel("Cat coat")
+        coat_label.setObjectName("settingLabel")
+        appearance_layout.addWidget(coat_label)
+
+        coat_row = QHBoxLayout()
+        coat_row.setSpacing(10)
+        self.coat_swatches = {}
+        for name in CAT_COATS:
+            swatch = CatCoatSwatch(name)
+            swatch.clicked.connect(lambda _=False, n=name: self.set_cat_coat(n))
+            self.coat_swatches[name] = swatch
+            coat_row.addWidget(swatch)
+        coat_row.addStretch(1)
+        appearance_layout.addLayout(coat_row)
 
         shape_controls = QWidget()
         shape_layout = QHBoxLayout(shape_controls)
@@ -1583,9 +1809,81 @@ class FlyIsland(QWidget):
         self.calendar_grid.dateSelected.connect(lambda _: self.update_calendar_title())
         self.update_calendar_title()
 
+        # Cat Buddy + Focus Timer (Pomodoro) page
+        self.buddy_page = QWidget()
+        buddy_layout = QVBoxLayout(self.buddy_page)
+        buddy_layout.setContentsMargins(0, 0, 0, 0)
+        buddy_layout.setSpacing(8)
+
+        buddy_top = QHBoxLayout()
+        buddy_back = QPushButton("‹")
+        buddy_back.setObjectName("backButton")
+        buddy_back.setFixedSize(28, 28)
+        buddy_back.clicked.connect(self.show_home)
+        buddy_heading = QLabel("CAT BUDDY")
+        buddy_heading.setObjectName("sectionTitle")
+        self.buddy_status = QLabel("Click to pet!")
+        self.buddy_status.setObjectName("mutedText")
+        buddy_top.addWidget(buddy_back)
+        buddy_top.addWidget(buddy_heading)
+        buddy_top.addStretch(1)
+        buddy_top.addWidget(self.buddy_status)
+        buddy_layout.addLayout(buddy_top)
+
+        buddy_center = QHBoxLayout()
+        buddy_center.setSpacing(12)
+        self.pet_cat = PetCat()
+        self.pet_cat.petted.connect(self.on_cat_petted)
+        self.pet_cat.annoyed.connect(self.on_cat_annoyed)
+        buddy_center.addWidget(self.pet_cat)
+
+        pomo_col = QVBoxLayout()
+        pomo_col.setSpacing(6)
+        self.pomo_display = QLabel("25:00")
+        self.pomo_display.setObjectName("pomoTimer")
+        self.pomo_display.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pomo_col.addWidget(self.pomo_display)
+
+        pomo_actions = QHBoxLayout()
+        pomo_actions.setSpacing(6)
+        self.pomo_start_btn = QPushButton("Start Focus")
+        self.pomo_start_btn.setObjectName("installButton")
+        self.pomo_start_btn.setFixedHeight(26)
+        self.pomo_start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pomo_start_btn.clicked.connect(self.toggle_pomodoro)
+        pomo_reset_btn = QPushButton("Reset")
+        pomo_reset_btn.setObjectName("openButton")
+        pomo_reset_btn.setFixedHeight(26)
+        pomo_reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        pomo_reset_btn.clicked.connect(self.reset_pomodoro)
+        pomo_actions.addWidget(self.pomo_start_btn, 1)
+        pomo_actions.addWidget(pomo_reset_btn)
+        pomo_col.addLayout(pomo_actions)
+        buddy_center.addLayout(pomo_col, 1)
+        buddy_layout.addLayout(buddy_center)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        for label, mins, is_break in (
+            ("5m", 5, False),
+            ("15m", 15, False),
+            ("25m", 25, False),
+            ("Break 5m", 5, True),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("pomoPreset")
+            btn.setFixedHeight(24)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(
+                lambda _=False, m=mins, b=is_break: self.set_pomodoro(m, b)
+            )
+            preset_row.addWidget(btn)
+        buddy_layout.addLayout(preset_row)
+
         self.pages.addWidget(self.home_page)
         self.pages.addWidget(self.music_page)
         self.pages.addWidget(self.todo_page)
+        self.pages.addWidget(self.buddy_page)
         self.pages.addWidget(self.settings_page)
         self.pages.addWidget(self.calendar_page)
         self.pages.addWidget(self.appearance_page)
@@ -1594,11 +1892,12 @@ class FlyIsland(QWidget):
         # Each page gets its own island height (tweak these to taste)
         self.page_heights = {
             self.home_page: 175,
-            self.music_page: 175,
+            self.music_page: 208,
             self.todo_page: 290,
+            self.buddy_page: 230,
             self.settings_page: 205,
             self.calendar_page: 290,
-            self.appearance_page: 240,
+            self.appearance_page: 305,
         }
 
         self.load_todos()
@@ -1606,6 +1905,8 @@ class FlyIsland(QWidget):
 
         if self.music_controller is not None:
             self.music_controller.updated.connect(self.update_music_info)
+            if hasattr(self.music_controller, "timeline_updated"):
+                self.music_controller.timeline_updated.connect(self.update_music_timeline)
 
         if self.notification_listener is not None:
             self.notification_listener.received.connect(self.show_notification)
@@ -1620,6 +1921,8 @@ class FlyIsland(QWidget):
 
         if self.battery_monitor is not None:
             self.battery_monitor.plugged_in.connect(self.show_charging_peek)
+            self.battery_monitor.unplugged.connect(self.on_charger_unplugged)
+            self.battery_monitor.low_battery.connect(self.on_low_battery)
             self.battery_monitor.changed.connect(self.on_battery_changed)
             if self.battery_monitor.has_battery and self.battery_monitor.percent is not None:
                 self.compact_battery.set_status(
@@ -1724,8 +2027,34 @@ class FlyIsland(QWidget):
             self.move(rect.topLeft())
 
     def update_clock(self):
-        fmt = "HH:mm" if self.settings["clock_24h"] else "hh:mm AP"
-        self.clock.setText(QDateTime.currentDateTime().toString(fmt))
+        now = QDateTime.currentDateTime()
+        if self._pomo_running and not self.expanded:
+            mins, secs = divmod(self._pomo_remaining, 60)
+            self.clock.setText(f"{mins:02d}:{secs:02d}")
+        else:
+            fmt = "HH:mm" if self.settings["clock_24h"] else "hh:mm AP"
+            self.clock.setText(now.toString(fmt))
+
+        # Late-night "go to bed" cat peek (12 AM - 4:59 AM, once per hour after 20s uptime)
+        hour = now.time().hour()
+        if (
+            self.settings["wellness_peeks"]
+            and 0 <= hour < 5
+            and self._last_night_hour != hour
+            and time.monotonic() - self._started_at >= 20.0
+        ):
+            self._last_night_hour = hour
+            fmt = "HH:mm" if self.settings["clock_24h"] else "h:mm AP"
+            self.show_mood_peek(
+                "night",
+                "Still awake?! Go sleep!",
+                f"It's {now.toString(fmt)}",
+                badge="ZZZ",
+                badge_color="#64D2FF",
+                sound_name="night",
+                seconds=4.2,
+                force=True,
+            )
 
     # ---------- Expand / collapse ----------
 
@@ -1761,6 +2090,7 @@ class FlyIsland(QWidget):
             width, height = self.collapsed_target_width(), self.collapsed_height
 
         self.refresh_compact()
+        self.update_clock()
         self.animate_to(width, height)
 
     def animate_to(self, width, height):
@@ -1817,6 +2147,105 @@ class FlyIsland(QWidget):
     def show_todo(self):
         self.set_page(self.todo_page)
         self.todo_input.setFocus()
+
+    def show_buddy(self):
+        self.set_page(self.buddy_page)
+
+    def on_cat_petted(self, count):
+        self.play_sound("purr")
+        lines = (
+            "Purrr~ ♥",
+            "Right behind the ears!",
+            "Happy kitty ♥",
+            f"Pets: {count} ♥",
+        )
+        self.buddy_status.setText(lines[(count - 1) % len(lines)])
+
+    def on_cat_annoyed(self):
+        self.play_sound("poke")
+        self.buddy_status.setText("Hey! Stop poking me!")
+
+    def _refresh_pomo_label(self):
+        mins, secs = divmod(max(0, self._pomo_remaining), 60)
+        self.pomo_display.setText(f"{mins:02d}:{secs:02d}")
+        self.update_clock()
+
+    def set_pomodoro(self, minutes, is_break=False):
+        self._pomo_timer.stop()
+        self._pomo_running = False
+        self._pomo_is_break = is_break
+        self._pomo_total = minutes * 60
+        self._pomo_remaining = self._pomo_total
+        self.pomo_start_btn.setText("Start Break" if is_break else "Start Focus")
+        self.pet_cat.set_mode("idle")
+        self.buddy_status.setText("Nap time ready!" if is_break else "Ready to focus!")
+        self._refresh_pomo_label()
+
+    def toggle_pomodoro(self):
+        if self._pomo_running:
+            self._pomo_timer.stop()
+            self._pomo_running = False
+            self.pomo_start_btn.setText("Resume")
+            self.pet_cat.set_mode("idle")
+            self.buddy_status.setText("Paused")
+        else:
+            if self._pomo_remaining <= 0:
+                self._pomo_remaining = self._pomo_total
+            self._pomo_running = True
+            self._pomo_timer.start()
+            self.pomo_start_btn.setText("Pause")
+            self.pet_cat.set_mode("break" if self._pomo_is_break else "study")
+            self.buddy_status.setText(
+                "Zzz… recharging!" if self._pomo_is_break else "Focus mode! No distractions!"
+            )
+        self.update_clock()
+
+    def reset_pomodoro(self):
+        self._pomo_timer.stop()
+        self._pomo_running = False
+        self._pomo_remaining = self._pomo_total
+        self.pomo_start_btn.setText("Start Break" if self._pomo_is_break else "Start Focus")
+        self.pet_cat.set_mode("idle")
+        self.buddy_status.setText("Click to pet!")
+        self._refresh_pomo_label()
+
+    def _pomo_tick(self):
+        self._pomo_remaining -= 1
+        if self._pomo_remaining <= 0:
+            self._pomo_remaining = 0
+            self._pomo_timer.stop()
+            self._pomo_running = False
+            self.pet_cat.set_mode("idle")
+            self.pomo_start_btn.setText("Start Break" if self._pomo_is_break else "Start Focus")
+            self._refresh_pomo_label()
+            was_break = self._pomo_is_break
+            self.buddy_status.setText("Break's over!" if was_break else "Focus complete! ♥")
+            if self.expanded:
+                self.toggle_island()
+            if was_break:
+                self.show_mood_peek(
+                    "curious",
+                    "Break's over!",
+                    "Back to conquering tasks",
+                    badge="GO!",
+                    badge_color="#FFD60A",
+                    sound_name="curious",
+                    seconds=3.6,
+                    force=True,
+                )
+            else:
+                self.show_mood_peek(
+                    "confetti",
+                    "Focus complete! Treat time!",
+                    "Study session finished",
+                    badge="DONE!",
+                    badge_color="#30D158",
+                    sound_name="celebrate",
+                    seconds=4.2,
+                    force=True,
+                )
+        else:
+            self._refresh_pomo_label()
 
     def add_todo_item(self, text, done=False):
         item = QListWidgetItem(text)
@@ -2098,7 +2527,9 @@ class FlyIsland(QWidget):
             return
         self.charging_cat.stop()
         self.battery_gauge.stop()
+        self.mood_cat.stop()
         self.battery_peek_widget.hide()
+        self.mood_peek_widget.hide()
         self.peek_badge.setText((app or title or "!")[:1].upper())
         self.peek_title.setText(title or app or "Notification")
         self.peek_body.setText(body or app)
@@ -2132,6 +2563,8 @@ class FlyIsland(QWidget):
         if not force and not self.settings["battery_peek"]:
             return
         pct = max(0, min(100, int(percent)))
+        self.mood_cat.stop()
+        self.mood_peek_widget.hide()
         self.battery_sub.setText("Fully charged" if pct >= 100 else "Charging")
         self.peeking = True
         self._peek_kind = "battery"
@@ -2144,6 +2577,223 @@ class FlyIsland(QWidget):
         self.battery_gauge.animate_to(pct)
         self.animate_to(self.battery_peek_width, self.battery_peek_height)
         self._peek_timer.start(int(self.battery_peek_seconds * 1000))
+
+    def show_mood_peek(
+        self,
+        mood,
+        title,
+        subtitle,
+        badge="",
+        badge_color="",
+        sound_name=None,
+        seconds=None,
+        force=False,
+    ):
+        """Show one of the funny reaction cat peeks (Caps Lock, unplug, low battery, USB)."""
+        if not self.isVisible() or self.expanded:
+            return
+        if not force and not self.settings["funny_peeks"]:
+            return
+        self.charging_cat.stop()
+        self.battery_gauge.stop()
+        self.battery_peek_widget.hide()
+        self.peek_widget.hide()
+        self.compact_widget.hide()
+
+        self.mood_title.setText(title)
+        self.mood_sub.setText(subtitle)
+        self.mood_badge.setText(badge)
+        self.mood_badge.setVisible(bool(badge))
+        if badge and badge_color:
+            self.mood_badge.setStyleSheet(
+                f"QLabel#moodBadge {{ color: {badge_color}; background-color: rgba(255, 255, 255, 22); "
+                f"border: 1px solid {badge_color}; border-radius: 10px; padding: 2px 8px; "
+                "font-size: 11px; font-weight: 700; }"
+            )
+        else:
+            self.mood_badge.setStyleSheet("")
+
+        self.peeking = True
+        self._peek_kind = "mood"
+        self.update_layout_for_shape()
+        if sound_name:
+            self.play_sound(sound_name)
+        self.mood_peek_widget.show()
+        self.mood_cat.start(mood)
+        self.animate_to(self.mood_peek_width, self.mood_peek_height)
+        duration = seconds if seconds is not None else self.mood_peek_seconds
+        self._peek_timer.start(int(duration * 1000))
+
+    def on_caps_lock_toggled(self, is_on):
+        if is_on:
+            self.show_mood_peek(
+                "yell",
+                "WHY ARE WE YELLING?!",
+                "CAPS LOCK ON",
+                badge="CAPS",
+                badge_color="#FF453A",
+                sound_name="yell",
+                seconds=2.6,
+            )
+        else:
+            self.show_mood_peek(
+                "shh",
+                "Okay, inside voice.",
+                "Caps Lock off",
+                badge="abc",
+                badge_color="#64D2FF",
+                sound_name="shh",
+                seconds=2.2,
+            )
+
+    def on_charger_unplugged(self, percent):
+        pct = max(0, min(100, int(percent)))
+        if pct >= 80:
+            self.show_mood_peek(
+                "cool",
+                "I'm freeee!",
+                "Running on battery",
+                badge=f"{pct}%",
+                badge_color="#30D158",
+                sound_name="unplug",
+                seconds=3.2,
+            )
+        else:
+            self.show_mood_peek(
+                "unplugged",
+                "Hey! Who pulled it?!",
+                "Charger unplugged",
+                badge=f"{pct}%",
+                badge_color="#FF9F0A",
+                sound_name="unplug",
+                seconds=3.2,
+            )
+
+    def on_low_battery(self, percent):
+        pct = max(0, min(100, int(percent)))
+        title = "SOS!! Feed me!" if pct <= 5 else "I'm fading..."
+        self.show_mood_peek(
+            "sleepy",
+            title,
+            "Battery is low",
+            badge=f"{pct}%",
+            badge_color="#FF453A",
+            sound_name="low_battery",
+            seconds=4.0,
+        )
+
+    def on_usb_connected(self):
+        now = time.monotonic()
+        if now - self._last_usb_peek < 1.5:
+            return
+        self._last_usb_peek = now
+        self.show_mood_peek(
+            "curious",
+            "Ooh, what's this?!",
+            "New device connected",
+            badge="USB",
+            badge_color="#FFD60A",
+            sound_name="curious",
+            seconds=3.2,
+        )
+
+    def on_volume_muted(self):
+        self.show_mood_peek(
+            "muted",
+            "Peace & quiet…",
+            "Volume muted",
+            badge="MUTED",
+            badge_color="#64D2FF",
+            sound_name="mute",
+            seconds=2.6,
+        )
+
+    def on_volume_maxed(self):
+        self.show_mood_peek(
+            "loud",
+            "MY EARS!!",
+            "Volume at 100%",
+            badge="100%",
+            badge_color="#FF453A",
+            sound_name="loud",
+            seconds=2.8,
+        )
+
+    def on_wellness_tick(self):
+        if not self.settings["wellness_peeks"] or not self.isVisible() or self.expanded:
+            return
+        if self._next_wellness == "hydrate":
+            self._next_wellness = "posture"
+            self.show_mood_peek(
+                "hydrate",
+                "Drink water, hooman!",
+                "Hydration check",
+                badge="H2O",
+                badge_color="#38BDF8",
+                sound_name="hydrate",
+                seconds=4.0,
+                force=True,
+            )
+        else:
+            self._next_wellness = "hydrate"
+            self.show_mood_peek(
+                "posture",
+                "Shrimp check! Sit up!",
+                "Stretch your back",
+                badge="POSTURE",
+                badge_color="#30D158",
+                sound_name="curious",
+                seconds=4.0,
+                force=True,
+            )
+
+    def nativeEvent(self, eventType, message):
+        # Detect newly connected USB / storage devices via WM_DEVICECHANGE
+        if eventType == b"windows_generic_MSG":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                class _MSG(ctypes.Structure):
+                    _fields_ = [
+                        ("hwnd", wintypes.HWND),
+                        ("message", wintypes.UINT),
+                        ("wParam", wintypes.WPARAM),
+                        ("lParam", wintypes.LPARAM),
+                    ]
+
+                msg = _MSG.from_address(int(message))
+                if msg.message == 0x0219 and msg.wParam == 0x8000:
+                    QTimer.singleShot(0, self.on_usb_connected)
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
+
+    def test_funny_peek(self):
+        samples = [
+            ("yell", "WHY ARE WE YELLING?!", "CAPS LOCK ON", "CAPS", "#FF453A", "yell"),
+            ("shh", "Okay, inside voice.", "Caps Lock off", "abc", "#64D2FF", "shh"),
+            ("unplugged", "Hey! Who pulled it?!", "Charger unplugged", "54%", "#FF9F0A", "unplug"),
+            ("cool", "I'm freeee!", "Running on battery", "92%", "#30D158", "unplug"),
+            ("sleepy", "I'm fading...", "Battery is low", "12%", "#FF453A", "low_battery"),
+            ("curious", "Ooh, what's this?!", "New device connected", "USB", "#FFD60A", "curious"),
+            ("muted", "Peace & quiet…", "Volume muted", "MUTED", "#64D2FF", "mute"),
+            ("loud", "MY EARS!!", "Volume at 100%", "100%", "#FF453A", "loud"),
+            ("night", "Still awake?! Go sleep!", "It's 1:00 AM", "ZZZ", "#64D2FF", "night"),
+            ("hydrate", "Drink water, hooman!", "Hydration check", "H2O", "#38BDF8", "hydrate"),
+            ("posture", "Shrimp check! Sit up!", "Stretch your back", "POSTURE", "#30D158", "curious"),
+            ("confetti", "Focus complete! Treat time!", "Study session finished", "DONE!", "#30D158", "celebrate"),
+        ]
+        sample = samples[self._funny_test_index % len(samples)]
+        self._funny_test_index += 1
+        if self.expanded:
+            self.toggle_island()
+        QTimer.singleShot(
+            500,
+            lambda s=sample: self.show_mood_peek(
+                s[0], s[1], s[2], badge=s[3], badge_color=s[4], sound_name=s[5], force=True
+            ),
+        )
 
     def on_battery_changed(self, percent, plugged_in):
         pct = max(0, min(100, int(percent)))
@@ -2176,10 +2826,12 @@ class FlyIsland(QWidget):
         self._peek_timer.stop()
         self.charging_cat.stop()
         self.battery_gauge.stop()
+        self.mood_cat.stop()
         self.peeking = False
         self._peek_kind = None
         self.peek_widget.hide()
         self.battery_peek_widget.hide()
+        self.mood_peek_widget.hide()
         self.compact_widget.show()
         self.update_layout_for_shape()
 
@@ -2318,19 +2970,39 @@ class FlyIsland(QWidget):
 
     def apply_theme(self):
         THEME["accent"] = QColor(THEMES[self.settings["accent"]])
+        CAT_STYLE["coat"] = self.settings["cat_coat"]
         self.setStyleSheet(self.build_stylesheet())
         for name, swatch in self.swatches.items():
             swatch.selected = name == self.settings["accent"]
             swatch.update()
+        for name, swatch in self.coat_swatches.items():
+            swatch.selected = name == self.settings["cat_coat"]
+            swatch.update()
         if self.tray is not None:
             self.update_tray_icon()
-        # custom-painted widgets read the accent in paintEvent
-        for kind in (ToggleSwitch, CalendarGrid, MediaButton, EqualizerBars):
+        # custom-painted widgets read the accent/coat in paintEvent
+        for kind in (
+            ToggleSwitch,
+            CalendarGrid,
+            MediaButton,
+            EqualizerBars,
+            ChargingCat,
+            MoodCat,
+            MusicCat,
+            PetCat,
+        ):
             for widget in self.findChildren(kind):
                 widget.update()
 
     def set_accent(self, name):
         self.settings["accent"] = name
+        self.apply_theme()
+        self.save_settings()
+
+    def set_cat_coat(self, name):
+        if name not in CAT_COATS:
+            return
+        self.settings["cat_coat"] = name
         self.apply_theme()
         self.save_settings()
 
@@ -2361,6 +3033,8 @@ class FlyIsland(QWidget):
             settings["shape"] = DEFAULT_SETTINGS["shape"]
         if settings["accent"] not in THEMES:
             settings["accent"] = DEFAULT_SETTINGS["accent"]
+        if settings["cat_coat"] not in CAT_COATS:
+            settings["cat_coat"] = DEFAULT_SETTINGS["cat_coat"]
         return settings
 
     def save_settings(self):
@@ -2415,6 +3089,8 @@ class FlyIsland(QWidget):
         elif self.peeking:
             if self._peek_kind == "battery":
                 width, height = self.battery_peek_width, self.battery_peek_height
+            elif self._peek_kind == "mood":
+                width, height = self.mood_peek_width, self.mood_peek_height
             else:
                 width, height = self.peek_width, self.peek_height
         else:
@@ -2424,6 +3100,46 @@ class FlyIsland(QWidget):
     def music_action(self, action):
         if self.music_controller is not None:
             self.music_controller.run_action(action)
+
+    @staticmethod
+    def _format_media_time(seconds):
+        total = max(0, int(round(seconds)))
+        hours, rem = divmod(total, 3600)
+        mins, secs = divmod(rem, 60)
+        if hours:
+            return f"{hours}:{mins:02d}:{secs:02d}"
+        return f"{mins}:{secs:02d}"
+
+    def update_music_timeline(self, position, duration, can_seek):
+        self._track_duration = max(0.0, float(duration))
+        dur_int = max(0, int(round(self._track_duration)))
+        if dur_int <= 0:
+            self.elapsed_label.setText("--:--")
+            self.duration_label.setText("--:--")
+            self.seek_slider.setEnabled(False)
+            self.seek_slider.setRange(0, 0)
+            self.seek_slider.setValue(0)
+            return
+
+        pos_int = max(0, min(dur_int, int(round(position))))
+        self.duration_label.setText(self._format_media_time(dur_int))
+        self.seek_slider.setEnabled(bool(can_seek))
+        if not self._seeking:
+            self.seek_slider.setRange(0, dur_int)
+            self.seek_slider.setValue(pos_int)
+            self.elapsed_label.setText(self._format_media_time(pos_int))
+
+    def on_seek_started(self):
+        self._seeking = True
+
+    def on_seek_moved(self, seconds):
+        self.elapsed_label.setText(self._format_media_time(seconds))
+
+    def on_seek_committed(self, seconds):
+        self._seeking = False
+        self.elapsed_label.setText(self._format_media_time(seconds))
+        if self.music_controller is not None and hasattr(self.music_controller, "seek"):
+            self.music_controller.seek(seconds)
 
     def update_music_info(self, title, artist, status):
         title = (title or "").strip()
@@ -2437,6 +3153,7 @@ class FlyIsland(QWidget):
             # Media closed: reset the music page and the island header
             self.song_label.setText("No music playing")
             self.artist_label.setText("Open Spotify or another media app")
+            self.update_music_timeline(0.0, 0.0, False)
 
         # Guess play state from the controller's status text
         state = status.lower()
@@ -2450,6 +3167,7 @@ class FlyIsland(QWidget):
         changed = playing != self.playing
         self.playing = playing
         self.equalizer.set_active(playing)
+        self.music_cat.set_playing(playing)
         self.play_button.set_kind("pause" if playing else "play")
         self.refresh_compact()
         if changed and not self.expanded and not self.peeking and self.settings["show_media"]:

@@ -6,7 +6,7 @@
 
 [Setup]
 AppName=Fly Island
-AppVersion=1.3
+AppVersion=1.4
 AppPublisher=Kislaya
 DefaultDirName={autopf}\FlyIsland
 DefaultGroupName=Fly Island

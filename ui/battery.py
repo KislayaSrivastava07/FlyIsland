@@ -44,14 +44,20 @@ def read_battery_status():
 
 class BatteryMonitor(QObject):
     """
-    Polls Windows power status and emits `plugged_in(percent)` whenever
-    the charger is connected.
+    Polls Windows power status and emits:
+      - `plugged_in(percent)` when the charger is connected
+      - `unplugged(percent)` when the charger is disconnected
+      - `low_battery(percent)` once per discharge cycle when battery <= 15%
+      - `changed(percent, plugged_in)` whenever level or AC state changes
     """
 
     plugged_in = Signal(int)
+    unplugged = Signal(int)
+    low_battery = Signal(int)
     changed = Signal(int, bool)
 
     POLL_MS = 700
+    LOW_THRESHOLD = 15
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -59,6 +65,7 @@ class BatteryMonitor(QObject):
         self.percent = None
         self.is_plugged_in = False
         self._primed = False
+        self._low_alerted = False
 
         self._timer = QTimer(self)
         self._timer.setInterval(self.POLL_MS)
@@ -77,6 +84,8 @@ class BatteryMonitor(QObject):
             self._primed = True
             self.percent = percent
             self.is_plugged_in = plugged
+            # Avoid firing an immediate low-battery alert at startup if already low
+            self._low_alerted = not plugged and percent <= self.LOW_THRESHOLD
             return
 
         was_plugged = self.is_plugged_in
@@ -88,4 +97,13 @@ class BatteryMonitor(QObject):
             self.changed.emit(percent, plugged)
 
         if plugged and not was_plugged:
+            self._low_alerted = False
             self.plugged_in.emit(percent)
+        elif not plugged and was_plugged:
+            self.unplugged.emit(percent)
+
+        if plugged or percent >= self.LOW_THRESHOLD + 5:
+            self._low_alerted = False
+        elif not plugged and percent <= self.LOW_THRESHOLD and not self._low_alerted:
+            self._low_alerted = True
+            self.low_battery.emit(percent)
