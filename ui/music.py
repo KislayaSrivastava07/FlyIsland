@@ -2,10 +2,6 @@ import asyncio
 import threading
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton
-)
 
 from winsdk.windows.media.control import (
     GlobalSystemMediaTransportControlsSessionManager
@@ -24,7 +20,6 @@ class MusicController(QObject):
 
         self.loop = asyncio.new_event_loop()
         self.manager = None
-        self.session = None
         self._last = None  # last (title, artist, state) we emitted
 
         self.thread = threading.Thread(
@@ -87,17 +82,17 @@ class MusicController(QObject):
             if self.manager is None:
                 return
 
-            self.session = self.manager.get_current_session()
+            session = self.manager.get_current_session()
 
-            if self.session is None:
+            if session is None:
                 self.emit_state(*NO_MUSIC, force=force)
                 return
 
             properties = await (
-                self.session.try_get_media_properties_async()
+                session.try_get_media_properties_async()
             )
 
-            playback = self.session.get_playback_info()
+            playback = session.get_playback_info()
             status = playback.playback_status
 
             title = properties.title or "Unknown title"
@@ -115,7 +110,6 @@ class MusicController(QObject):
         except Exception:
             # The session usually throws while the media app is closing,
             # so treat it the same as "nothing is playing".
-            self.session = None
             self.emit_state(*NO_MUSIC, force=force)
 
     # ---------- controls ----------
@@ -130,106 +124,21 @@ class MusicController(QObject):
             if self.manager is None:
                 return
 
-            self.session = self.manager.get_current_session()
+            session = self.manager.get_current_session()
 
-            if self.session is None:
+            if session is None:
                 await self.refresh(force=True)
                 return
 
             if action == "play_pause":
-                await self.session.try_toggle_play_pause_async()
+                await session.try_toggle_play_pause_async()
             elif action == "next":
-                await self.session.try_skip_next_async()
+                await session.try_skip_next_async()
             elif action == "previous":
-                await self.session.try_skip_previous_async()
+                await session.try_skip_previous_async()
 
             await asyncio.sleep(0.3)
             await self.refresh(force=True)
 
         except Exception:
             await self.refresh(force=True)
-
-
-class MusicWindow(QDialog):
-    def __init__(self, controller):
-        super().__init__()
-
-        self.controller = controller
-
-        self.setWindowTitle("Fly Island - Music")
-        self.setFixedSize(360, 250)
-
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #111111;
-                color: white;
-            }
-            QLabel {
-                color: white;
-            }
-            QPushButton {
-                background-color: #292929;
-                color: white;
-                border: none;
-                border-radius: 12px;
-                padding: 12px;
-                font-size: 16px;
-            }
-            QPushButton:hover {
-                background-color: #444444;
-            }
-        """)
-
-        layout = QVBoxLayout(self)
-
-        heading = QLabel("NOW PLAYING")
-        heading.setStyleSheet(
-            "color: #999999; font-size: 11px; font-weight: bold;"
-        )
-
-        self.song_label = QLabel("Connecting to Windows...")
-        self.song_label.setStyleSheet(
-            "font-size: 19px; font-weight: bold;"
-        )
-        self.song_label.setWordWrap(True)
-
-        self.artist_label = QLabel("Please wait")
-        self.artist_label.setStyleSheet(
-            "color: #999999; font-size: 13px;"
-        )
-
-        self.status_label = QLabel("♪ Ready")
-
-        layout.addWidget(heading)
-        layout.addWidget(self.song_label)
-        layout.addWidget(self.artist_label)
-        layout.addWidget(self.status_label)
-
-        controls = QHBoxLayout()
-
-        previous_button = QPushButton("⏮")
-        self.play_button = QPushButton("⏯")
-        next_button = QPushButton("⏭")
-
-        previous_button.clicked.connect(
-            lambda: self.controller.run_action("previous")
-        )
-        self.play_button.clicked.connect(
-            lambda: self.controller.run_action("play_pause")
-        )
-        next_button.clicked.connect(
-            lambda: self.controller.run_action("next")
-        )
-
-        controls.addWidget(previous_button)
-        controls.addWidget(self.play_button)
-        controls.addWidget(next_button)
-
-        layout.addLayout(controls)
-
-        self.controller.updated.connect(self.update_track)
-
-    def update_track(self, title, artist, status):
-        self.song_label.setText(title)
-        self.artist_label.setText(artist)
-        self.status_label.setText(status)

@@ -15,11 +15,12 @@ A Dynamic Island-style widget for Windows. It sits at the top of your screen as 
 - **Collapsed pill:** shows the clock. Click it, or rest your cursor on it, to expand.
 - **Music:** shows what's playing from Spotify, YouTube, browsers and other media apps, with previous, play/pause and next controls. While something plays, the collapsed pill shows the title and an animated equalizer. Close the player and it disappears.
 - **Notification peek:** when a Windows notification arrives, the island briefly grows to show the app, title and message, then collapses.
+- **Battery & charging peek:** when you plug in your charger, the island springs open with an animated charge bar and battery level.
 - **Clipboard history:** keeps your last 100 copied items. Double-click one to copy it again.
 - **To-do list:** add, tick off and clear tasks. Saved between sessions.
 - **Calendar:** a month view you can open from Settings.
-- **Themes:** six accent colours on a black base, plus an opacity slider.
-- **Details:** spring animations, hover to expand, soft sounds, and a tray icon.
+- **Themes & shape:** six accent colours on a black base, **Pill** or **Notch** shape, plus an opacity slider.
+- **Details:** spring animations, hover to expand, hide from screen sharing, soft sounds, a tray icon, and one-click in-app updates.
 
 ## Using it
 
@@ -29,7 +30,7 @@ A Dynamic Island-style widget for Windows. It sits at the top of your screen as 
 | `⌄` / `⌃` button | Expands or collapses it |
 | `×` button | Hides the island (the app keeps running in the tray) |
 | Click the tray icon | Shows or hides the island |
-| Right-click the tray icon | Open / hide the island, or **Quit Fly Island** |
+| Right-click the tray icon | Open / hide the island, **Check for updates**, or **Quit Fly Island** |
 
 Windows often tucks new tray icons under the `^` arrow near the clock. Drag the icon onto the taskbar to keep it visible.
 
@@ -41,13 +42,16 @@ Open the island, then **Settings**:
 - Show media in the island
 - Expand on hover
 - Sounds
+- Hide from screen sharing
 - Notification peek (with a **Test** button)
-- **Appearance:** accent colour and opacity
+- Charging peek (with a **Test** button)
+- **Appearance:** accent colour, shape (Pill or Notch), and opacity
+- **Updates:** check GitHub Releases for a newer version and download/install it directly
 - **Calendar**
 
 ## Privacy
 
-Everything stays on your PC. Fly Island has no accounts and sends nothing over the internet.
+Everything stays on your PC. Fly Island has no accounts and sends nothing over the internet unless you click **Check for updates**, which queries GitHub Releases (`api.github.com`) for the latest version.
 
 - **Clipboard history** is saved as plain text on your PC, which includes anything you copy, such as passwords. Use **Clear All** in the clipboard window whenever you like.
 - **Notification peek** shows the real text of your notifications, so it will be visible if you share your whole screen. Turn it off in Settings before presenting.
@@ -74,7 +78,7 @@ Uninstalling the app keeps these files. Delete them if you want to remove everyt
 Requires Python 3.11 on Windows.
 
 ```
-git clone https://github.com/<your-username>/FlyIsland.git
+git clone https://github.com/KislayaSrivastava07/FlyIsland.git
 cd FlyIsland
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -97,8 +101,10 @@ main.py                  App entry point
 ui/island.py             The island: pages, animations, tray icon, settings
 ui/music.py              Reads Windows media controls
 ui/notifications.py      Listens for Windows notifications
+ui/battery.py            Detects charger plug-in and battery level
 ui/clipboard.py          Clipboard history and its window
 ui/sounds.py             Generates the small open sounds
+ui/updater.py            Checks GitHub Releases and installs updates
 build.bat                Builds the app with PyInstaller
 FlyIsland.iss            Inno Setup installer script
 fly.ico                  App icon
@@ -114,7 +120,3 @@ requirement.txt          Python dependencies
 ## Author
 
 Made by **Kislaya**: [GitHub](https://github.com/KislayaSrivastava07)
-
-## License
-
-Add a `LICENSE` file before publishing (for example MIT) so others know how they may use the code.

@@ -1,12 +1,11 @@
 import os
-import shutil
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-    QListWidget, QListWidgetItem, QPushButton, QMessageBox
+    QListWidget, QListWidgetItem, QPushButton
 )
 
 
@@ -19,14 +18,6 @@ def _data_dir():
 
 
 DB_PATH = _data_dir() / "clipboard.db"
-
-# One-time carry-over of your existing history from the project folder
-_OLD_DB = Path(__file__).resolve().parent.parent / "clipboard.db"
-if _OLD_DB.exists() and not DB_PATH.exists():
-    try:
-        shutil.copy2(_OLD_DB, DB_PATH)
-    except OSError:
-        pass
 
 
 class ClipboardMonitor(QObject):
@@ -170,17 +161,15 @@ class ClipboardWindow(QDialog):
                 preview = preview[:65] + "..."
 
             item = QListWidgetItem(preview)
-            item.setData(256, item_id)
+            item.setData(Qt.ItemDataRole.UserRole, item_id)
+            item.setData(Qt.ItemDataRole.UserRole + 1, content)
             item.setToolTip(content)
             self.history_list.addItem(item)
 
     def copy_item(self, item):
-        item_id = item.data(256)
-
-        for current_id, content in self.monitor.get_history():
-            if current_id == item_id:
-                self.monitor.clipboard.setText(content)
-                break
+        content = item.data(Qt.ItemDataRole.UserRole + 1)
+        if content is not None:
+            self.monitor.clipboard.setText(content)
 
     def copy_selected(self):
         item = self.history_list.currentItem()
@@ -192,7 +181,7 @@ class ClipboardWindow(QDialog):
         item = self.history_list.currentItem()
 
         if item:
-            self.monitor.delete_item(item.data(256))
+            self.monitor.delete_item(item.data(Qt.ItemDataRole.UserRole))
             self.load_history()
 
     def clear_all(self):

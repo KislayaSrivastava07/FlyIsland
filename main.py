@@ -6,6 +6,8 @@ from ui.island import FlyIsland
 from ui.clipboard import ClipboardMonitor
 from ui.music import MusicController
 from ui.notifications import NotificationListener
+from ui.updater import UpdateChecker
+from ui.battery import BatteryMonitor
 
 def main():
     app = QApplication(sys.argv)
@@ -21,14 +23,20 @@ def main():
     # Initialize notification listener
     notification_listener = NotificationListener()
 
-    # Create the Dynamic Island
+    # Initialize update checker
+    updater = UpdateChecker()
+
+    # Initialize battery / charging monitor
+    battery_monitor = BatteryMonitor()
+
+    # Create and show the Dynamic Island
     island = FlyIsland(
         clipboard_monitor,
         music_controller,
-        notification_listener
+        notification_listener,
+        updater,
+        battery_monitor,
     )
-
-    island.show()
 
     # Start application event loop
     sys.exit(app.exec())

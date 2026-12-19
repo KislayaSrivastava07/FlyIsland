@@ -5,10 +5,11 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     Qt, QTimer, QPropertyAnimation, QEasingCurve,
-    QDateTime, QDate, QRect, QRectF, QPointF, Signal
+    QDateTime, QDate, QRect, QRectF, QPointF, QUrl, Signal
 )
 from PySide6.QtGui import (
-    QColor, QCursor, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
+    QColor, QCursor, QDesktopServices, QIcon, QLinearGradient,
+    QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
@@ -18,17 +19,16 @@ from PySide6.QtWidgets import (
 )
 
 from ui import sounds
+from ui.updater import APP_VERSION
 
 TODO_FILE = Path.home() / ".fly_island_todos.json"
 SETTINGS_FILE = Path.home() / ".fly_island_settings.json"
-NO_MEDIA_TITLES = {
-    "", "no music playing", "no media", "nothing playing",
-    "unknown", "none", "music unavailable",
-}
+NO_MEDIA_TITLES = {"", "no music playing", "music unavailable"}
 DEFAULT_SETTINGS = {
     "clock_24h": False,
     "show_media": True,
     "notification_peek": True,
+    "battery_peek": True,
     "hover_expand": True,
     "hide_from_capture": False,
     "shape": "pill",
@@ -311,6 +311,427 @@ class EqualizerBars(QWidget):
             )
 
 
+class BatteryGauge(QWidget):
+    """Animated Dynamic Island-style battery pill with fill sweep, sheen and bolt."""
+
+    displayPercentChanged = Signal(int)
+
+    FILL_SECONDS = 0.65
+    CHARGE_GREEN = QColor("#30D158")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(46, 22)
+        self._start_level = 0.0
+        self._target_level = 0.0
+        self._current_level = 0.0
+        self._started_at = 0.0
+        self._shimmer = 0.0
+        self._last_reported = -1
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    def animate_to(self, percent):
+        """Sweep the charge bar up to `percent` and run the charging shimmer."""
+        pct = max(0, min(100, int(percent)))
+        self._start_level = 0.0
+        self._target_level = pct / 100.0
+        self._current_level = 0.0
+        self._started_at = time.monotonic()
+        self._shimmer = 0.0
+        self._last_reported = 0
+        self.displayPercentChanged.emit(0)
+        self._timer.start()
+        self.update()
+
+    def update_level(self, percent):
+        """Smoothly adjust target level if battery changes mid-peek."""
+        pct = max(0, min(100, int(percent)))
+        self._start_level = self._current_level
+        self._target_level = pct / 100.0
+        self._started_at = time.monotonic()
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def stop(self):
+        self._timer.stop()
+
+    def _tick(self):
+        elapsed = time.monotonic() - self._started_at
+        t = min(1.0, elapsed / self.FILL_SECONDS)
+        eased = 1.0 - (1.0 - t) ** 3  # smooth ease-out cubic
+        self._current_level = (
+            self._start_level + (self._target_level - self._start_level) * eased
+        )
+        self._shimmer = (elapsed * 0.9) % 1.6
+
+        shown = round(self._current_level * 100)
+        if shown != self._last_reported:
+            self._last_reported = shown
+            self.displayPercentChanged.emit(shown)
+
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Battery body outline + subtle track
+        body = QRectF(1.0, 2.0, 39.0, 18.0)
+        painter.setPen(QPen(QColor(255, 255, 255, 115), 1.4))
+        painter.setBrush(QColor(255, 255, 255, 24))
+        painter.drawRoundedRect(body, 5.5, 5.5)
+
+        # Positive terminal nub
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 125))
+        painter.drawRoundedRect(QRectF(41.5, 7.0, 3.0, 8.0), 1.5, 1.5)
+
+        # Green animated charge fill
+        inner = QRectF(3.5, 4.5, 34.0, 13.0)
+        fill_w = inner.width() * max(0.0, min(1.0, self._current_level))
+        if fill_w > 0.5:
+            clip = QPainterPath()
+            clip.addRoundedRect(inner, 3.2, 3.2)
+            painter.save()
+            painter.setClipPath(clip)
+
+            fill_rect = QRectF(inner.left(), inner.top(), fill_w, inner.height())
+            painter.setBrush(self.CHARGE_GREEN)
+            painter.drawRoundedRect(fill_rect, 3.0, 3.0)
+
+            # Soft moving shimmer highlight along the charge bar
+            sheen_x = inner.left() + (self._shimmer - 0.3) * inner.width()
+            grad = QLinearGradient(sheen_x - 8, 0, sheen_x + 8, 0)
+            grad.setColorAt(0.0, QColor(255, 255, 255, 0))
+            grad.setColorAt(0.5, QColor(255, 255, 255, 95))
+            grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setBrush(grad)
+            painter.drawRect(fill_rect)
+            painter.restore()
+
+        # Crisp lightning bolt centered on the battery
+        cx, cy = body.center().x(), body.center().y()
+        bolt = QPolygonF([
+            QPointF(cx + 1.0, cy - 6.0),
+            QPointF(cx - 4.0, cy + 0.6),
+            QPointF(cx - 0.3, cy + 0.6),
+            QPointF(cx - 1.5, cy + 6.0),
+            QPointF(cx + 4.0, cy - 0.6),
+            QPointF(cx + 0.3, cy - 0.6),
+        ])
+        painter.setPen(QPen(QColor(0, 0, 0, 130), 1.0))
+        painter.setBrush(QColor("white"))
+        painter.drawPolygon(bolt)
+
+
+class CompactBatteryIcon(QWidget):
+    """Compact iOS-style battery icon with the percentage drawn inside."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(33, 15)
+        self._percent = 100
+        self._charging = False
+
+    def set_status(self, percent, charging=False):
+        self._percent = max(0, min(100, int(percent)))
+        self._charging = bool(charging)
+        if self._charging:
+            tip = f"{self._percent}% · {'Fully charged' if self._percent >= 100 else 'Charging'}"
+        else:
+            tip = f"{self._percent}%"
+        self.setToolTip(tip)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Shift slightly left when charging to make room for the tiny bolt on the right
+        ox = 0.8 if self._charging else 3.0
+        body = QRectF(ox, 1.0, 24.0, 13.0)
+
+        # Level fill color
+        if self._charging:
+            fill_color = QColor("#30D158")
+            border_color = QColor(48, 209, 88, 190)
+            dark_text_on_fill = True
+        elif self._percent <= 15:
+            fill_color = QColor("#FF453A")
+            border_color = QColor(255, 69, 58, 190)
+            dark_text_on_fill = False
+        elif self._percent <= 25:
+            fill_color = QColor("#FF9F0A")
+            border_color = QColor(255, 159, 10, 185)
+            dark_text_on_fill = True
+        else:
+            fill_color = QColor(255, 255, 255, 225)
+            border_color = QColor(255, 255, 255, 150)
+            dark_text_on_fill = True
+
+        # Battery body outline + dark track
+        painter.setPen(QPen(border_color, 1.1))
+        painter.setBrush(QColor(255, 255, 255, 26))
+        painter.drawRoundedRect(body, 3.6, 3.6)
+
+        # Positive terminal nub
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(border_color)
+        painter.drawRoundedRect(QRectF(ox + 24.9, 4.7, 1.9, 5.6), 0.9, 0.9)
+
+        # Charge level fill clipped cleanly to the inner rounded rect
+        inner = QRectF(ox + 1.6, 2.5, 20.8, 10.0)
+        fill_w = inner.width() * (self._percent / 100.0)
+        inner_clip = QPainterPath()
+        inner_clip.addRoundedRect(inner, 2.3, 2.3)
+
+        fill_rect = QRectF(inner.left(), inner.top(), fill_w, inner.height())
+        if fill_w > 0.5:
+            painter.save()
+            painter.setClipPath(inner_clip)
+            painter.setBrush(fill_color)
+            painter.drawRect(fill_rect)
+            painter.restore()
+
+        # Crisp percentage number centered inside the battery (dual-clip for high contrast)
+        font = self.font()
+        font.setPixelSize(8 if self._percent >= 100 else 9)
+        font.setBold(True)
+        painter.setFont(font)
+        text = str(self._percent)
+        align = Qt.AlignmentFlag.AlignCenter
+
+        painter.setPen(QColor(255, 255, 255, 240))
+        painter.drawText(body, align, text)
+
+        if fill_w > 0.5 and dark_text_on_fill:
+            painter.save()
+            painter.setClipPath(inner_clip)
+            painter.setClipRect(fill_rect, Qt.ClipOperation.IntersectClip)
+            painter.setPen(QColor("#111111"))
+            painter.drawText(body, align, text)
+            painter.restore()
+
+        # Tiny green lightning bolt next to the nub when charging
+        if self._charging:
+            cx, cy = ox + 29.8, 7.5
+            bolt = QPolygonF([
+                QPointF(cx + 0.5, cy - 4.0),
+                QPointF(cx - 2.0, cy + 0.4),
+                QPointF(cx - 0.1, cy + 0.4),
+                QPointF(cx - 0.7, cy + 4.0),
+                QPointF(cx + 2.0, cy - 0.4),
+                QPointF(cx + 0.1, cy - 0.4),
+            ])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#30D158"))
+            painter.drawPolygon(bolt)
+
+
+class ChargingCat(QWidget):
+    """Funny animated cat that gets zapped while charging, then happily purrs."""
+
+    phaseChanged = Signal(str)  # "zap" -> "purr"
+
+    ZAP_SECONDS = 0.65
+    CHARGE_GREEN = QColor("#30D158")
+    SPARK_YELLOW = QColor("#FFD60A")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(50, 38)
+        self._percent = 50
+        self._started_at = 0.0
+        self._elapsed = 0.0
+        self._phase = "zap"
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    def start(self, percent):
+        self._percent = max(0, min(100, int(percent)))
+        self._started_at = time.monotonic()
+        self._elapsed = 0.0
+        self._phase = "zap"
+        self.phaseChanged.emit("zap")
+        self._timer.start()
+        self.update()
+
+    def set_percent(self, percent):
+        self._percent = max(0, min(100, int(percent)))
+        self.update()
+
+    def stop(self):
+        self._timer.stop()
+
+    def _tick(self):
+        self._elapsed = time.monotonic() - self._started_at
+        if self._phase == "zap" and self._elapsed >= self.ZAP_SECONDS:
+            self._phase = "purr"
+            self.phaseChanged.emit("purr")
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        t = self._elapsed
+        zapping = self._phase == "zap"
+        zoomies = self._percent >= 100
+
+        # Comic jitter during zap, happy bounce during purr/zoomies
+        if zapping:
+            dx = math.sin(t * 58.0) * 2.0
+            dy = math.cos(t * 49.0) * 1.1
+        else:
+            bounce_speed = 11.0 if zoomies else 6.5
+            bounce_amp = 3.2 if zoomies else 2.2
+            dx = math.sin(t * 9.0) * 0.9 if zoomies else 0.0
+            dy = -abs(math.sin((t - self.ZAP_SECONDS) * bounce_speed)) * bounce_amp
+
+        cx = 20.0 + dx
+        cy = 21.5 + dy
+
+        # Wagging tail that ends in a tiny green power plug
+        wag = math.sin(t * (26.0 if zapping else 10.0)) * 5.0
+        tail = QPainterPath()
+        tail.moveTo(cx + 10.0, cy + 6.0)
+        tail.cubicTo(
+            cx + 18.0, cy + 6.0,
+            cx + 16.0, cy - 3.0 + wag * 0.5,
+            cx + 22.0, cy - 4.0 + wag,
+        )
+        painter.setPen(QPen(QColor("#E5E5EA"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(tail)
+
+        # Tiny glowing power plug tip on the tail
+        px, py = cx + 22.0, cy - 4.0 + wag
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.CHARGE_GREEN)
+        painter.drawRoundedRect(QRectF(px - 2.5, py - 2.5, 5.0, 5.0), 1.5, 1.5)
+        painter.setPen(QPen(self.SPARK_YELLOW if zapping else self.CHARGE_GREEN, 1.3))
+        painter.drawLine(QPointF(px + 2.5, py - 1.3), QPointF(px + 5.0, py - 1.3))
+        painter.drawLine(QPointF(px + 2.5, py + 1.3), QPointF(px + 5.0, py + 1.3))
+
+        # Ears (slightly perked up during zap)
+        ear_lift = 2.0 if zapping else 0.0
+        left_ear = QPolygonF([
+            QPointF(cx - 10.5, cy - 3.5),
+            QPointF(cx - 11.5, cy - 14.5 - ear_lift),
+            QPointF(cx - 3.0, cy - 8.5),
+        ])
+        right_ear = QPolygonF([
+            QPointF(cx + 10.5, cy - 3.5),
+            QPointF(cx + 11.5, cy - 14.5 - ear_lift),
+            QPointF(cx + 3.0, cy - 8.5),
+        ])
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#F5F5F7"))
+        painter.drawPolygon(left_ear)
+        painter.drawPolygon(right_ear)
+
+        # Cute pink inner ears
+        painter.setBrush(QColor("#FF8FAB"))
+        painter.drawPolygon(QPolygonF([
+            QPointF(cx - 9.0, cy - 5.2),
+            QPointF(cx - 9.8, cy - 11.8 - ear_lift * 0.7),
+            QPointF(cx - 4.8, cy - 8.2),
+        ]))
+        painter.drawPolygon(QPolygonF([
+            QPointF(cx + 9.0, cy - 5.2),
+            QPointF(cx + 9.8, cy - 11.8 - ear_lift * 0.7),
+            QPointF(cx + 4.8, cy - 8.2),
+        ]))
+
+        # Chubby round cat head
+        painter.setBrush(QColor("#F5F5F7"))
+        painter.drawEllipse(QRectF(cx - 12.0, cy - 9.0, 24.0, 19.5))
+
+        # Whiskers
+        painter.setPen(QPen(QColor(180, 180, 190, 180), 1.0))
+        for side in (-1, 1):
+            painter.drawLine(
+                QPointF(cx + side * 9.5, cy + 1.0),
+                QPointF(cx + side * 14.5, cy + 0.0),
+            )
+            painter.drawLine(
+                QPointF(cx + side * 9.5, cy + 3.0),
+                QPointF(cx + side * 14.2, cy + 4.2),
+            )
+
+        # Eyes + expression
+        if zapping:
+            # Huge comic shocked O_O eyes
+            for side in (-1, 1):
+                ex, ey = cx + side * 4.7, cy - 1.2
+                painter.setPen(QPen(QColor("#1C1C1E"), 1.2))
+                painter.setBrush(QColor("white"))
+                painter.drawEllipse(QPointF(ex, ey), 3.7, 3.7)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#1C1C1E"))
+                painter.drawEllipse(QPointF(ex, ey), 1.3, 1.3)
+            # Surprised little "o" mouth
+            painter.setBrush(QColor("#FF6B8B"))
+            painter.drawEllipse(QPointF(cx, cy + 4.6), 2.0, 2.3)
+        else:
+            # Rosy cheeks
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 110, 150, 115))
+            painter.drawEllipse(QPointF(cx - 7.3, cy + 2.5), 2.6, 1.6)
+            painter.drawEllipse(QPointF(cx + 7.3, cy + 2.5), 2.6, 1.6)
+
+            if zoomies:
+                # Sparkly star-struck excited eyes at 100%
+                painter.setPen(QPen(self.CHARGE_GREEN, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                for side in (-1, 1):
+                    ex, ey = cx + side * 4.7, cy - 1.0
+                    painter.drawLine(QPointF(ex - 2.4, ey), QPointF(ex + 2.4, ey))
+                    painter.drawLine(QPointF(ex, ey - 2.4), QPointF(ex, ey + 2.4))
+            else:
+                # Happy arched ^ ^ purring eyes
+                painter.setPen(QPen(QColor("#1C1C1E"), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                for side in (-1, 1):
+                    ex, ey = cx + side * 4.7, cy - 0.5
+                    arc = QPainterPath()
+                    arc.moveTo(ex - 2.8, ey + 1.0)
+                    arc.quadTo(ex, ey - 2.6, ex + 2.8, ey + 1.0)
+                    painter.drawPath(arc)
+
+            # Cute pink nose + :3 smile
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#FF6B8B"))
+            painter.drawPolygon(QPolygonF([
+                QPointF(cx - 1.5, cy + 1.6),
+                QPointF(cx + 1.5, cy + 1.6),
+                QPointF(cx, cy + 3.2),
+            ]))
+            painter.setPen(QPen(QColor("#1C1C1E"), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            mouth = QPainterPath()
+            mouth.moveTo(cx - 3.3, cy + 4.3)
+            mouth.quadTo(cx - 1.6, cy + 6.3, cx, cy + 4.0)
+            mouth.quadTo(cx + 1.6, cy + 6.3, cx + 3.3, cy + 4.3)
+            painter.drawPath(mouth)
+
+        # Comic electric sparks around the head while zapping (or at 100% zoomies)
+        if zapping or zoomies:
+            pulse = 0.6 + 0.4 * abs(math.sin(t * 22.0))
+            sparks = [
+                (cx - 14.5, cy - 11.0, self.SPARK_YELLOW),
+                (cx + 14.5, cy - 12.0, self.CHARGE_GREEN),
+                (cx, cy - 15.5, self.SPARK_YELLOW),
+            ]
+            for sx, sy, color in sparks:
+                r = 2.6 * pulse
+                painter.setPen(QPen(color, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(sx - r, sy), QPointF(sx + r, sy))
+                painter.drawLine(QPointF(sx, sy - r), QPointF(sx, sy + r))
+
+
 STYLE = """
             QWidget {
                 color: #F5F5F7;
@@ -319,9 +740,7 @@ STYLE = """
             }
 
             QFrame#glassIsland {
-                background-color: rgba(8, 8, 8, 242);
                 border: 1px solid rgba(@RGB@, 170);
-                border-radius: 24px;
             }
 
             QLabel#activityIcon {
@@ -359,6 +778,11 @@ STYLE = """
             QLabel#peekTitle {
                 color: white;
                 font-size: 12px;
+                font-weight: 700;
+            }
+            QLabel#batteryPercent {
+                color: #30D158;
+                font-size: 13px;
                 font-weight: 700;
             }
             QLabel#albumArt {
@@ -490,6 +914,18 @@ STYLE = """
                 padding: 2px 12px;
                 border-radius: 12px;
             }
+            QPushButton#installButton {
+                background-color: @HEX@;
+                border: 1px solid @HEX@;
+                color: white;
+                font-size: 11px;
+                font-weight: 700;
+                padding: 2px 12px;
+                border-radius: 12px;
+            }
+            QPushButton#installButton:hover {
+                background-color: rgba(@RGB@, 220);
+            }
             QPushButton#calendarNav {
                 font-size: 15px;
                 padding: 0;
@@ -549,7 +985,14 @@ class FlyIsland(QWidget):
     Drawn as a smooth, antialiased dark glass pill (no native blur, so no square edges).
     """
 
-    def __init__(self, clipboard_monitor, music_controller=None, notification_listener=None):
+    def __init__(
+        self,
+        clipboard_monitor,
+        music_controller=None,
+        notification_listener=None,
+        updater=None,
+        battery_monitor=None,
+    ):
         super().__init__()
 
         # Closing the clipboard window must not shut the whole app down
@@ -558,11 +1001,15 @@ class FlyIsland(QWidget):
         self.clipboard_monitor = clipboard_monitor
         self.music_controller = music_controller
         self.notification_listener = notification_listener
+        self.updater = updater
+        self.battery_monitor = battery_monitor
+        self._pending_update = None
         self.expanded = False
         self.playing = False
         self.tray = None  # set up after the UI exists
         self._tray_hint_shown = False
         self.peeking = False
+        self._peek_kind = None  # "notification" | "battery"
         self._expanded_by_hover = False
         self._hover_armed = True      # must leave the island before hover can re-expand it
         self._entered_at = None
@@ -573,6 +1020,9 @@ class FlyIsland(QWidget):
         self.peek_width = 340
         self.peek_height = 58
         self.peek_seconds = 4.5
+        self.battery_peek_width = 310
+        self.battery_peek_height = 56
+        self.battery_peek_seconds = 3.8
         self._peek_timer = QTimer(self)
         self._peek_timer.setSingleShot(True)
         self._peek_timer.timeout.connect(self.end_peek)
@@ -603,12 +1053,6 @@ class FlyIsland(QWidget):
         self.clock_timer.timeout.connect(self.update_clock)
         self.clock_timer.start(1000)
         self.update_clock()
-
-        # While media is showing, ask the controller to re-check every few
-        # seconds so the island notices when the player is closed.
-        self.media_timer = QTimer(self)
-        self.media_timer.timeout.connect(self.poll_media)
-        self.media_timer.start(3000)
 
         self.create_tray()
         sounds.prepare()
@@ -673,9 +1117,13 @@ class FlyIsland(QWidget):
         self.compact_equalizer.setFixedSize(26, 16)
         self.compact_equalizer.hide()
 
+        self.compact_battery = CompactBatteryIcon()
+        self.compact_battery.hide()
+
         compact_row.addWidget(self.compact_title, 1)
         compact_row.addWidget(self.compact_equalizer)
         compact_row.addWidget(self.clock)
+        compact_row.addWidget(self.compact_battery)
         compact_row.addWidget(self.toggle_button)
         compact_row.addWidget(self.close_button)
         self.compact_widget = QWidget()
@@ -707,6 +1155,42 @@ class FlyIsland(QWidget):
         peek_layout.addLayout(peek_text, 1)
         self.peek_widget.hide()
         self.container_layout.addWidget(self.peek_widget)
+
+        # Battery charging peek row (shown instead of the compact row)
+        self.battery_peek_widget = QWidget()
+        battery_peek_layout = QHBoxLayout(self.battery_peek_widget)
+        battery_peek_layout.setContentsMargins(2, 0, 4, 0)
+        battery_peek_layout.setSpacing(10)
+
+        self.charging_cat = ChargingCat()
+        self.charging_cat.phaseChanged.connect(self.on_cat_phase_changed)
+
+        battery_text = QVBoxLayout()
+        battery_text.setContentsMargins(0, 0, 0, 0)
+        battery_text.setSpacing(1)
+        self.battery_label = QLabel("ZAP!!")
+        self.battery_label.setObjectName("peekTitle")
+        self.battery_sub = QLabel("Charging")
+        self.battery_sub.setObjectName("mutedText")
+        battery_text.addStretch(1)
+        battery_text.addWidget(self.battery_label)
+        battery_text.addWidget(self.battery_sub)
+        battery_text.addStretch(1)
+
+        self.battery_percent = QLabel("0%")
+        self.battery_percent.setObjectName("batteryPercent")
+
+        self.battery_gauge = BatteryGauge()
+        self.battery_gauge.displayPercentChanged.connect(
+            lambda pct: self.battery_percent.setText(f"{pct}%")
+        )
+
+        battery_peek_layout.addWidget(self.charging_cat)
+        battery_peek_layout.addLayout(battery_text, 1)
+        battery_peek_layout.addWidget(self.battery_percent)
+        battery_peek_layout.addWidget(self.battery_gauge)
+        self.battery_peek_widget.hide()
+        self.container_layout.addWidget(self.battery_peek_widget)
 
         # Expanded content
         self.expanded_panel = QWidget()
@@ -873,15 +1357,15 @@ class FlyIsland(QWidget):
         settings_layout.addLayout(settings_top)
 
         # Everything below the header scrolls, so the page can stay compact
-        settings_scroll = QScrollArea()
-        settings_scroll.setObjectName("settingsScroll")
-        settings_scroll.setWidgetResizable(True)
-        settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.settings_scroll = QScrollArea()
+        self.settings_scroll.setObjectName("settingsScroll")
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         settings_content = QWidget()
         settings_content.setObjectName("settingsContent")
-        settings_scroll.setWidget(settings_content)
-        settings_layout.addWidget(settings_scroll, 1)
+        self.settings_scroll.setWidget(settings_content)
+        settings_layout.addWidget(self.settings_scroll, 1)
         settings_layout = QVBoxLayout(settings_content)  # rows below go in here
         settings_layout.setContentsMargins(0, 0, 10, 0)  # gap for the scrollbar
         settings_layout.setSpacing(8)
@@ -948,27 +1432,42 @@ class FlyIsland(QWidget):
         self.notification_status.hide()
         settings_layout.addWidget(self.notification_status)
 
-        opacity_controls = QWidget()
-        opacity_layout = QHBoxLayout(opacity_controls)
-        opacity_layout.setContentsMargins(0, 0, 0, 0)
-        opacity_layout.setSpacing(8)
-        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
-        self.opacity_slider.setObjectName("opacitySlider")
-        self.opacity_slider.setRange(40, 100)
-        self.opacity_slider.setValue(self.settings["opacity"])
-        self.opacity_slider.setFixedWidth(110)
-        self.opacity_value = QLabel("")
-        self.opacity_value.setObjectName("mutedText")
-        self.opacity_value.setFixedWidth(30)
-        self.opacity_slider.valueChanged.connect(self.on_opacity_changed)
-        opacity_layout.addWidget(self.opacity_slider)
-        opacity_layout.addWidget(self.opacity_value)
+        self.battery_peek_switch = ToggleSwitch(self.settings["battery_peek"])
+        self.battery_peek_switch.toggled.connect(
+            lambda on: self.change_setting("battery_peek", on)
+        )
+        test_battery_button = QPushButton("Test")
+        test_battery_button.setObjectName("openButton")
+        test_battery_button.setFixedHeight(24)
+        test_battery_button.clicked.connect(self.test_battery_peek)
+        battery_controls = QWidget()
+        battery_controls_layout = QHBoxLayout(battery_controls)
+        battery_controls_layout.setContentsMargins(0, 0, 0, 0)
+        battery_controls_layout.setSpacing(8)
+        battery_controls_layout.addWidget(test_battery_button)
+        battery_controls_layout.addWidget(self.battery_peek_switch)
+        settings_layout.addLayout(self.make_setting_row("Charging peek", battery_controls))
+
         open_appearance = QPushButton("Open  ›")
         open_appearance.setObjectName("openButton")
         open_appearance.setFixedHeight(24)
         open_appearance.setCursor(Qt.CursorShape.PointingHandCursor)
         open_appearance.clicked.connect(self.show_appearance)
         settings_layout.addLayout(self.make_setting_row("Appearance", open_appearance))
+
+        self.update_button = QPushButton("Check")
+        self.update_button.setObjectName("openButton")
+        self.update_button.setFixedHeight(24)
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.clicked.connect(self.on_update_button_clicked)
+        settings_layout.addLayout(
+            self.make_setting_row(f"Updates (v{APP_VERSION})", self.update_button)
+        )
+        self.update_status = QLabel("")
+        self.update_status.setObjectName("mutedText")
+        self.update_status.setWordWrap(True)
+        self.update_status.hide()
+        settings_layout.addWidget(self.update_status)
         settings_layout.addStretch(1)
 
         # Appearance page: accent colour + opacity
@@ -1021,6 +1520,22 @@ class FlyIsland(QWidget):
             self.shape_group.addButton(button)
             shape_layout.addWidget(button)
         appearance_layout.addLayout(self.make_setting_row("Shape", shape_controls))
+
+        opacity_controls = QWidget()
+        opacity_layout = QHBoxLayout(opacity_controls)
+        opacity_layout.setContentsMargins(0, 0, 0, 0)
+        opacity_layout.setSpacing(8)
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.opacity_slider.setObjectName("opacitySlider")
+        self.opacity_slider.setRange(40, 100)
+        self.opacity_slider.setValue(self.settings["opacity"])
+        self.opacity_slider.setFixedWidth(110)
+        self.opacity_value = QLabel("")
+        self.opacity_value.setObjectName("mutedText")
+        self.opacity_value.setFixedWidth(30)
+        self.opacity_slider.valueChanged.connect(self.on_opacity_changed)
+        opacity_layout.addWidget(self.opacity_slider)
+        opacity_layout.addWidget(self.opacity_value)
 
         appearance_layout.addLayout(self.make_setting_row("Opacity", opacity_controls))
         appearance_layout.addStretch(1)
@@ -1097,10 +1612,25 @@ class FlyIsland(QWidget):
             self.notification_listener.access.connect(self.on_notification_access)
             self.on_notification_access(self.notification_listener.status)
 
+        if self.updater is not None:
+            self.updater.checked.connect(self.on_update_checked)
+            self.updater.progress.connect(self.on_update_progress)
+            self.updater.ready_to_install.connect(self.on_update_ready)
+            self.updater.download_failed.connect(self.on_update_download_failed)
+
+        if self.battery_monitor is not None:
+            self.battery_monitor.plugged_in.connect(self.show_charging_peek)
+            self.battery_monitor.changed.connect(self.on_battery_changed)
+            if self.battery_monitor.has_battery and self.battery_monitor.percent is not None:
+                self.compact_battery.set_status(
+                    self.battery_monitor.percent, self.battery_monitor.is_plugged_in
+                )
+
         self.expanded_panel.hide()
         self.container_layout.addWidget(self.expanded_panel)
 
         self.apply_theme()
+        self.refresh_compact()
 
     def make_setting_row(self, text, control):
         row = QHBoxLayout()
@@ -1118,6 +1648,13 @@ class FlyIsland(QWidget):
         return button
 
     # ---------- Position and clock ----------
+
+    def has_compact_battery(self):
+        return (
+            self.battery_monitor is not None
+            and self.battery_monitor.has_battery
+            and self.battery_monitor.percent is not None
+        )
 
     # Collapsed size: the notch is smaller and more compact than the pill
     @property
@@ -1163,6 +1700,7 @@ class FlyIsland(QWidget):
         self.close_button.setVisible(not compact)
         self.compact_title.setVisible(not compact or show_media)
         self.clock.setVisible(not show_media)
+        self.compact_battery.setVisible(self.expanded and self.has_compact_battery())
         self.compact_equalizer.setVisible(show_media)
         self.compact_equalizer.set_active(show_media)
         self.update_layout_for_shape()
@@ -1367,6 +1905,8 @@ class FlyIsland(QWidget):
         self.tray_menu = QMenu()
         self.tray_toggle_action = self.tray_menu.addAction("Hide island")
         self.tray_toggle_action.triggered.connect(self.toggle_visibility)
+        update_action = self.tray_menu.addAction("Check for updates")
+        update_action.triggered.connect(self.open_and_check_updates)
         self.tray_menu.addSeparator()
         quit_action = self.tray_menu.addAction("Quit Fly Island")
         quit_action.triggered.connect(self.quit_app)
@@ -1556,10 +2096,14 @@ class FlyIsland(QWidget):
         """Briefly grow the collapsed island to show an incoming notification."""
         if not self.isVisible() or self.expanded or not self.settings["notification_peek"]:
             return
+        self.charging_cat.stop()
+        self.battery_gauge.stop()
+        self.battery_peek_widget.hide()
         self.peek_badge.setText((app or title or "!")[:1].upper())
         self.peek_title.setText(title or app or "Notification")
         self.peek_body.setText(body or app)
         self.peeking = True
+        self._peek_kind = "notification"
         self.update_layout_for_shape()
         self.play_sound("peek")
         self.compact_widget.hide()
@@ -1567,10 +2111,75 @@ class FlyIsland(QWidget):
         self.animate_to(self.peek_width, self.peek_height)
         self._peek_timer.start(int(self.peek_seconds * 1000))
 
+    def _cat_caption(self, percent, phase):
+        if phase == "zap":
+            return "ZAP!!"
+        if percent >= 100:
+            return "MAX ZOOMIES!"
+        if percent < 20:
+            return "Feed me juice!"
+        return "Purr-powered!"
+
+    def on_cat_phase_changed(self, phase):
+        self.battery_label.setText(
+            self._cat_caption(self.charging_cat._percent, phase)
+        )
+
+    def show_charging_peek(self, percent, force=False):
+        """Briefly grow the collapsed island with a funny charging cat animation."""
+        if not self.isVisible() or self.expanded:
+            return
+        if not force and not self.settings["battery_peek"]:
+            return
+        pct = max(0, min(100, int(percent)))
+        self.battery_sub.setText("Fully charged" if pct >= 100 else "Charging")
+        self.peeking = True
+        self._peek_kind = "battery"
+        self.update_layout_for_shape()
+        self.play_sound("charge")
+        self.compact_widget.hide()
+        self.peek_widget.hide()
+        self.battery_peek_widget.show()
+        self.charging_cat.start(pct)
+        self.battery_gauge.animate_to(pct)
+        self.animate_to(self.battery_peek_width, self.battery_peek_height)
+        self._peek_timer.start(int(self.battery_peek_seconds * 1000))
+
+    def on_battery_changed(self, percent, plugged_in):
+        pct = max(0, min(100, int(percent)))
+        self.compact_battery.set_status(pct, plugged_in)
+        if not self.peeking or self._peek_kind != "battery":
+            return
+        if not plugged_in:
+            self.end_peek()
+            return
+        self.battery_sub.setText("Fully charged" if pct >= 100 else "Charging")
+        self.charging_cat.set_percent(pct)
+        self.battery_label.setText(
+            self._cat_caption(pct, self.charging_cat._phase)
+        )
+        self.battery_gauge.update_level(pct)
+
+    def test_battery_peek(self):
+        if self.expanded:
+            self.toggle_island()
+        percent = (
+            self.battery_monitor.percent
+            if self.battery_monitor is not None and self.battery_monitor.percent is not None
+            else 78
+        )
+        QTimer.singleShot(
+            500, lambda p=percent: self.show_charging_peek(p, force=True)
+        )
+
     def cancel_peek(self):
         self._peek_timer.stop()
+        self.charging_cat.stop()
+        self.battery_gauge.stop()
         self.peeking = False
+        self._peek_kind = None
         self.peek_widget.hide()
+        self.battery_peek_widget.hide()
         self.compact_widget.show()
         self.update_layout_for_shape()
 
@@ -1605,6 +2214,96 @@ class FlyIsland(QWidget):
 
     def show_settings(self):
         self.set_page(self.settings_page)
+
+    # ---------- Updates ----------
+
+    def _set_update_button(self, text, object_name="openButton", enabled=True):
+        self.update_button.setText(text)
+        self.update_button.setEnabled(enabled)
+        if self.update_button.objectName() != object_name:
+            self.update_button.setObjectName(object_name)
+            self.update_button.style().unpolish(self.update_button)
+            self.update_button.style().polish(self.update_button)
+
+    def _set_update_status(self, text, tooltip=""):
+        self.update_status.setText(text)
+        self.update_status.setToolTip(tooltip)
+        self.update_status.setVisible(bool(text))
+
+    def open_and_check_updates(self):
+        if not self.isVisible():
+            self.show_island()
+        if not self.expanded:
+            self.toggle_island()
+        self.show_settings()
+        bar = self.settings_scroll.verticalScrollBar()
+        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+        self.check_for_updates()
+
+    def on_update_button_clicked(self):
+        if self._pending_update is None:
+            self.check_for_updates()
+            return
+
+        download_url = self._pending_update.get("download_url") or ""
+        release_url = self._pending_update.get("release_url") or ""
+        latest = self._pending_update.get("latest_version") or ""
+
+        if download_url and self.updater is not None:
+            self._set_update_button("Downloading…", "openButton", enabled=False)
+            self._set_update_status(f"Downloading v{latest}…")
+            self.updater.download(download_url, latest)
+        elif release_url:
+            QDesktopServices.openUrl(QUrl(release_url))
+
+    def check_for_updates(self):
+        if self.updater is None:
+            self._set_update_status("Updater is not available")
+            return
+        self._pending_update = None
+        self._set_update_button("Checking…", "openButton", enabled=False)
+        self._set_update_status("Checking GitHub for updates…")
+        self.updater.check()
+
+    def on_update_checked(self, result):
+        status = result.get("status")
+        if status == "available":
+            self._pending_update = result
+            latest = result.get("latest_version", "")
+            label = f"Install v{latest}" if result.get("download_url") else "Open release"
+            self._set_update_button(label, "installButton", enabled=True)
+            self._set_update_status(f"Update v{latest} is available")
+        elif status == "up_to_date":
+            self._pending_update = None
+            self._set_update_button("Check", "openButton", enabled=True)
+            self._set_update_status(f"You're up to date (v{APP_VERSION})")
+        else:
+            self._pending_update = None
+            err = result.get("error") or "Unknown error"
+            self._set_update_button("Retry", "openButton", enabled=True)
+            self._set_update_status(err, tooltip=err)
+
+    def on_update_progress(self, pct):
+        if pct >= 0:
+            self._set_update_status(f"Downloading update… {pct}%")
+        else:
+            self._set_update_status("Downloading update…")
+
+    def on_update_ready(self, installer_path):
+        self._set_update_button("Installing…", "openButton", enabled=False)
+        self._set_update_status("Launching installer…")
+        try:
+            self.updater.launch_installer(installer_path)
+        except Exception as exc:
+            msg = f"Could not start installer: {exc}"
+            self._set_update_button("Retry", "installButton", enabled=True)
+            self._set_update_status(msg, tooltip=msg)
+            return
+        QTimer.singleShot(300, self.quit_app)
+
+    def on_update_download_failed(self, error):
+        self._set_update_button("Retry", "installButton", enabled=True)
+        self._set_update_status(error, tooltip=error)
 
     def show_appearance(self):
         self.set_page(self.appearance_page)
@@ -1714,7 +2413,10 @@ class FlyIsland(QWidget):
             width = self.expanded_width
             height = self.page_heights[self.pages.currentWidget()]
         elif self.peeking:
-            width, height = self.peek_width, self.peek_height
+            if self._peek_kind == "battery":
+                width, height = self.battery_peek_width, self.battery_peek_height
+            else:
+                width, height = self.peek_width, self.peek_height
         else:
             width, height = self.collapsed_target_width(), self.collapsed_height
         self.animate_to(width, height)
@@ -1743,16 +2445,6 @@ class FlyIsland(QWidget):
         )
         self.current_title = title if has_track else ""
         self.set_playing(has_track and not paused)
-
-    def poll_media(self):
-        if not self.playing or self.music_controller is None:
-            return
-        refresh = getattr(self.music_controller, "refresh_now", None)
-        if callable(refresh):
-            try:
-                refresh()
-            except Exception:
-                pass
 
     def set_playing(self, playing):
         changed = playing != self.playing

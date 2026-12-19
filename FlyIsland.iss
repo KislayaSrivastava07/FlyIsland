@@ -6,7 +6,7 @@
 
 [Setup]
 AppName=Fly Island
-AppVersion=1.2
+AppVersion=1.3
 AppPublisher=Kislaya
 DefaultDirName={autopf}\FlyIsland
 DefaultGroupName=Fly Island
@@ -32,7 +32,7 @@ Name: "{userstartup}\Fly Island"; Filename: "{app}\FlyIsland.exe"; Tasks: startu
 Name: "{userdesktop}\Fly Island"; Filename: "{app}\FlyIsland.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\FlyIsland.exe"; Description: "Launch Fly Island"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\FlyIsland.exe"; Description: "Launch Fly Island"; Flags: nowait postinstall
 
 [UninstallRun]
 ; Close the app before its files are removed
