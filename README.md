@@ -30,7 +30,8 @@
 
 | Collapsed Pill | Expanded Island |
 | :---: | :---: |
-| <img width="200" alt="Fly Island collapsed pill showing time and live equalizer" src="https://github.com/user-attachments/assets/154ba194-9413-487a-99a4-e19340180a66" /> | <img width="340" alt="Fly Island expanded view with media controls and quick widgets" src="https://github.com/user-attachments/assets/68197783-0e94-4e94-9320-d1dbd1a109bc" /> |
+| <img width="200" alt="Fly Island collapsed pill showing time and live equalizer" src="https://github.com/user-attachments/assets/154ba194-9413-487a-99a4-e19340180a66" /> | <img width="340" alt="Fly Island expanded view with media controls and quick widgets" src="https://github.com/user-attachments/assets/064fb41c-6a88-4ad5-8c74-ea46f9828df2" /> |
+
 <img width="297" height="173" alt="image" src="https://github.com/user-attachments/assets/8e43091a-cffc-4265-8ec9-fbca183ad0f5" />
 
 
