@@ -11,7 +11,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-APP_VERSION = "1.3"
+# Single source of truth for the app version (FlyIsland.iss reads this too)
+APP_VERSION = "1.4"
 GITHUB_REPO = "KislayaSrivastava07/FlyIsland"
 REQUEST_TIMEOUT = 15
 

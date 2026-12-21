@@ -22,6 +22,8 @@ if not exist ".venv\Scripts\pyinstaller.exe" (
 if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
 
+for /f "delims=" %%V in ('python -c "from ui.updater import APP_VERSION; print(APP_VERSION)"') do echo Building Fly Island v%%V...
+
 pyinstaller --noconfirm --name FlyIsland --icon fly.ico %WINDOW% ^
   --collect-all winsdk ^
   main.py

@@ -1,12 +1,36 @@
 ; Inno Setup script (https://jrsoftware.org/isinfo.php)
-; 1) Build the app first with: build.bat release
-; 2) Open this file in Inno Setup and press Compile (Ctrl+F9).
-; 3) The installer is created in the "installer" folder.
+; 1) Bump APP_VERSION in ui\updater.py (both the app and this installer read it).
+; 2) Build the app first with: build.bat release
+; 3) Open this file in Inno Setup and press Compile (Ctrl+F9).
+; 4) The installer is created in the "installer" folder.
 ; Keep this file in the project root, next to main.py, fly.ico and dist\.
+
+#define AppVersion ""
+#define VerFile FileOpen(SourcePath + "\ui\updater.py")
+#sub ExtractVersion
+  #define private Line Trim(FileRead(VerFile))
+  #define private EqPos Pos("=", Line)
+  #if EqPos > 0
+    #if Trim(Copy(Line, 1, EqPos - 1)) == "APP_VERSION"
+      #define private Val Trim(Copy(Line, EqPos + 1))
+      #define private HashPos Pos("#", Val)
+      #if HashPos > 0
+        #define private Val Trim(Copy(Val, 1, HashPos - 1))
+      #endif
+      #define public AppVersion StringChange(StringChange(Val, '"', ""), "'", "")
+    #endif
+  #endif
+#endsub
+#for {0; !FileEof(VerFile) && AppVersion == ""; 0} ExtractVersion
+#expr FileClose(VerFile)
+
+#if AppVersion == ""
+  #error Could not read APP_VERSION from ui\updater.py
+#endif
 
 [Setup]
 AppName=Fly Island
-AppVersion=1.4
+AppVersion={#AppVersion}
 AppPublisher=Kislaya
 DefaultDirName={autopf}\FlyIsland
 DefaultGroupName=Fly Island
